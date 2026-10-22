@@ -171,6 +171,11 @@ struct SettingsView: View {
                     Text("Fathom indexes only these folders, on this Mac. Symlinks are not followed and other volumes are not crossed into; add a volume explicitly to index it. Network shares can be added but are refreshed only by events macOS reports for them; use Rescan All for an authoritative refresh.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
+                Section("Appearance") {
+                    Picker("Theme", selection: $services.appearance) {
+                        ForEach(AppearanceChoice.allCases) { Text($0.label).tag($0) }
+                    }.pickerStyle(.segmented)
+                }
                 Section("Results") {
                     Toggle("Show hidden files", isOn: $services.showHidden)
                     Toggle("Index inside packages (.app, libraries) — takes effect after Rescan", isOn: $services.descendIntoPackages)

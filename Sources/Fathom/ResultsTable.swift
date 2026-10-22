@@ -290,6 +290,10 @@ struct ResultsTable: NSViewRepresentable {
                 openWith.submenu = sub; menu.addItem(openWith)
                 add("Quick Look", #selector(menuQuickLook), key: " ")
                 add("Reveal in Finder", #selector(menuReveal))
+                if targets.count == 1, let f = targets.first, f.isDir && !f.isPackage {
+                    let pinned = AppServices.shared.isPinned(f.url)
+                    add(pinned ? "Unpin from Quick access" : "Pin to Quick access", #selector(menuPin))
+                }
                 if model.mode == .search, let f = targets.first {
                     add("Show Enclosing Folder in Fathom", #selector(menuEnclosing))
                     _ = f
@@ -322,6 +326,11 @@ struct ResultsTable: NSViewRepresentable {
             guard let r = targetRows().first else { return }
             model.pendingSelect = [r.path]
             model.browse(URL(fileURLWithPath: r.parentPath))
+        }
+        @objc func menuPin() {
+            guard let r = targetRows().first else { return }
+            let s = AppServices.shared
+            if s.isPinned(r.url) { s.unpin(r.url.standardizedFileURL.path) } else { s.pin(r.url) }
         }
         @objc func menuRename() { model.renameTarget = targetRows().first }
         @objc func menuBatchRename() { model.batchRenameTargets = targetRows().map(\.url) }

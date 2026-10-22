@@ -96,12 +96,16 @@ struct CommandBar: View {
         HStack(spacing: 2) {
             Menu {
                 Button { model.newFolder(undo: undo) } label: { Label("Folder", systemImage: "folder.badge.plus") }
-                    .disabled(model.currentFolder == nil)
+                Divider()
+                ForEach(NewFileKind.allCases) { k in
+                    Button { model.newFile(k) } label: { Label(k.label, systemImage: k.symbol) }
+                }
             } label: {
                 Label("New", systemImage: "plus.circle.fill")
             }
             .menuStyle(.borderlessButton).fixedSize().padding(.horizontal, 8)
-            .help("Create a new item")
+            .disabled(model.currentFolder == nil)
+            .help(model.currentFolder == nil ? "Open a folder to create items" : "Create a new folder or file")
             divider
             cmd("scissors", "Cut", disabled: sel.isEmpty) { model.cutFiles(sel) }
             cmd("doc.on.doc", "Copy", disabled: sel.isEmpty) { model.copyFiles(sel) }
@@ -128,12 +132,20 @@ struct CommandBar: View {
             } label: { Label("Sort", systemImage: "arrow.up.arrow.down") }
                 .menuStyle(.borderlessButton).fixedSize().padding(.horizontal, 6)
             Menu {
+                Picker("Layout", selection: $model.viewMode) {
+                    ForEach(ViewMode.allCases) { Label($0.label, systemImage: $0.symbol).tag($0) }
+                }.pickerStyle(.inline)
+                Divider()
                 Toggle("Navigation pane", isOn: $showNav)
                 Toggle("Preview pane", isOn: $showPreview)
                 Toggle("Dual pane", isOn: $dual)
                 Divider()
                 Toggle("Hidden items", isOn: $services.showHidden)
-            } label: { Label("View", systemImage: "rectangle.grid.1x2") }
+                Divider()
+                Picker("Appearance", selection: $services.appearance) {
+                    ForEach(AppearanceChoice.allCases) { Text($0.label).tag($0) }
+                }
+            } label: { Label("View", systemImage: model.viewMode.symbol) }
                 .menuStyle(.borderlessButton).fixedSize().padding(.horizontal, 6)
             Spacer()
             CommandButton(symbol: showPreview ? "sidebar.right" : "sidebar.squares.right", title: "Preview pane (⌥⌘P)") { showPreview.toggle() }
@@ -231,6 +243,7 @@ struct AddressRow: View {
             .frame(height: 28)
             .background(RoundedRectangle(cornerRadius: 4).fill(Color(Theme.field)))
             .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color(editingPath ? Theme.accent : Theme.border), lineWidth: 1))
+            .contextMenu { if let u = model.currentFolder ?? model.scope { FolderMenu(url: u) } }
             .frame(minWidth: 160)
             .layoutPriority(1)
 
@@ -289,7 +302,7 @@ struct AddressRow: View {
                 HStack(spacing: 0) {
                     ForEach(Array(components(u).enumerated()), id: \.offset) { i, c in
                         if i > 0 { Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold)).foregroundStyle(.secondary).padding(.horizontal, 3) }
-                        CrumbButton(title: FileManager.default.displayName(atPath: c.path)) { model.browse(c) }
+                        CrumbButton(title: FileManager.default.displayName(atPath: c.path), url: c) { model.browse(c) }
                     }
                 }
             }
@@ -297,7 +310,7 @@ struct AddressRow: View {
         case .search:
             HStack(spacing: 4) {
                 if let s = model.scope {
-                    CrumbButton(title: FileManager.default.displayName(atPath: s.path)) { model.browse(s) }
+                    CrumbButton(title: FileManager.default.displayName(atPath: s.path), url: s) { model.browse(s) }
                     Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold)).foregroundStyle(.secondary)
                 }
                 Text(model.query.isEmpty ? "All indexed items" : "Search Results").padding(.horizontal, 4)
@@ -331,15 +344,38 @@ struct AddressRow: View {
 
 struct CrumbButton: View {
     let title: String
+    var url: URL? = nil
     let action: () -> Void
     @State private var hover = false
+    @EnvironmentObject var services: AppServices
     var body: some View {
         Button(action: action) {
             Text(title).lineLimit(1).padding(.horizontal, 5).padding(.vertical, 3)
                 .background(RoundedRectangle(cornerRadius: 3).fill(hover ? Color(Theme.hover) : .clear))
         }
         .buttonStyle(.plain).onHover { hover = $0 }
+        .contextMenu { if let url { FolderMenu(url: url) } }
     }
+}
+
+/// Shared right-click menu for folder locations (breadcrumbs, address bar, navigation pane).
+struct FolderMenu: View {
+    let url: URL
+    @EnvironmentObject var services: AppServices
+    var body: some View {
+        Button("Copy Path") { copy(url.path) }
+        Button("Copy Path as ~/…") { copy((url.path as NSString).abbreviatingWithTildeInPath) }
+        Divider()
+        if services.isPinned(url) { Button("Unpin from Quick access") { services.unpin(url.standardizedFileURL.path) } }
+        else { Button("Pin to Quick access") { services.pin(url) } }
+        Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+        Button("Open in Terminal") {
+            if let t = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal") {
+                NSWorkspace.shared.open([url], withApplicationAt: t, configuration: NSWorkspace.OpenConfiguration())
+            }
+        }
+    }
+    func copy(_ s: String) { let pb = NSPasteboard.general; pb.clearContents(); pb.setString(s, forType: .string) }
 }
 
 // MARK: - Navigation pane
@@ -348,6 +384,7 @@ struct NavPane: View {
     @ObservedObject var model: PaneModel
     @EnvironmentObject var services: AppServices
     @State private var volumes: [URL] = []
+    @State private var volumeInfo: [URL: VolumeInfo] = [:]
 
     var body: some View {
         ScrollView {
@@ -357,13 +394,17 @@ struct NavPane: View {
                 NavFolder(url: FileManager.default.homeDirectoryForCurrentUser, title: "Home", symbol: "house.fill", tint: Color(Theme.accent), depth: 0, model: model)
                 Spacer().frame(height: 8)
                 NavHeader(title: "Quick access")
-                ForEach(quickAccess, id: \.0) { item in
-                    NavFolder(url: item.1, title: FileManager.default.displayName(atPath: item.1.path), symbol: item.2, tint: item.3, depth: 0, model: model)
+                ForEach(services.pins, id: \.self) { p in
+                    let (sym, tint) = pinStyle(p)
+                    NavFolder(url: URL(fileURLWithPath: p), title: FileManager.default.displayName(atPath: p), symbol: sym, tint: tint, depth: 0, model: model, pinned: true)
+                }
+                if services.pins.isEmpty {
+                    Text("Right-click a folder › Pin to Quick access").font(.caption).foregroundStyle(.tertiary).padding(.leading, 18)
                 }
                 Spacer().frame(height: 8)
                 NavHeader(title: "This Mac")
                 ForEach(volumes, id: \.self) { v in
-                    NavFolder(url: v, title: volumeTitle(v), symbol: v.path == "/" ? "internaldrive.fill" : "externaldrive.fill", tint: .secondary, depth: 0, model: model)
+                    NavFolder(url: v, title: volumeTitle(v), symbol: v.path == "/" ? "internaldrive.fill" : "externaldrive.fill", tint: .secondary, depth: 0, model: model, volume: volumeInfo[v])
                 }
                 if !services.saved.isEmpty {
                     Spacer().frame(height: 8)
@@ -385,6 +426,20 @@ struct NavPane: View {
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)) { _ in loadVolumes() }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didUnmountNotification)) { _ in loadVolumes() }
         .accessibilityLabel("Navigation pane")
+    }
+
+    func pinStyle(_ p: String) -> (String, Color) {
+        let h = NSHomeDirectory()
+        switch p {
+        case h + "/Desktop": return ("menubar.dock.rectangle", Color(Theme.accent))
+        case h + "/Downloads": return ("arrow.down.circle.fill", .green)
+        case h + "/Documents": return ("doc.fill", Color(Theme.accent))
+        case h + "/Pictures": return ("photo.fill", .teal)
+        case h + "/Music": return ("music.note", .orange)
+        case h + "/Movies": return ("film.fill", .purple)
+        case "/Applications": return ("square.grid.2x2.fill", Color(Theme.accent))
+        default: return ("folder.fill", Color(Theme.folder))
+        }
     }
 
     var quickAccess: [(String, URL, String, Color)] {
@@ -409,6 +464,9 @@ struct NavPane: View {
 
     func loadVolumes() {
         volumes = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: nil, options: [.skipHiddenVolumes]) ?? []
+        var info: [URL: VolumeInfo] = [:]
+        for v in volumes { info[v] = VolumeInfo.of(v) }
+        volumeInfo = info
     }
 }
 
@@ -427,11 +485,12 @@ struct NavRow: View {
     let depth: Int
     var selected = false
     var expander: Binding<Bool>? = nil
+    var volume: VolumeInfo? = nil
     let action: () -> Void
     @State private var hover = false
 
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(alignment: volume == nil ? .center : .top, spacing: 4) {
             Group {
                 if let e = expander {
                     Button { e.wrappedValue.toggle() } label: {
@@ -442,11 +501,20 @@ struct NavRow: View {
                 } else { Color.clear.frame(width: 14) }
             }
             Image(systemName: symbol).foregroundStyle(tint).frame(width: 18)
-            Text(title).lineLimit(1).truncationMode(.middle)
+            if let v = volume {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title).lineLimit(1).truncationMode(.middle)
+                    UsageBar(fraction: v.fraction)
+                    Text(v.freeText).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
+                }
+                .padding(.vertical, 4)
+            } else {
+                Text(title).lineLimit(1).truncationMode(.middle)
+            }
             Spacer(minLength: 0)
         }
-        .padding(.leading, CGFloat(4 + depth * 14)).padding(.trailing, 6)
-        .frame(height: 26)
+        .padding(.leading, CGFloat(4 + depth * 14)).padding(.trailing, 8)
+        .frame(minHeight: 26)
         .background(RoundedRectangle(cornerRadius: 4).fill(selected ? Color(Theme.selection) : hover ? Color(Theme.hover) : .clear).padding(.horizontal, 4))
         .contentShape(Rectangle())
         .onTapGesture(perform: action)
@@ -465,6 +533,9 @@ struct NavFolder: View {
     let tint: Color
     let depth: Int
     @ObservedObject var model: PaneModel
+    var pinned = false
+    var volume: VolumeInfo? = nil
+    @EnvironmentObject var services: AppServices
     @State private var expanded = false
     @State private var children: [URL]?
 
@@ -472,7 +543,15 @@ struct NavFolder: View {
         VStack(alignment: .leading, spacing: 0) {
             NavRow(title: title, symbol: symbol, tint: tint, depth: depth,
                    selected: model.currentFolder?.standardizedFileURL.path == url.standardizedFileURL.path,
-                   expander: (children?.isEmpty == true) ? nil : $expanded) { model.browse(url) }
+                   expander: (children?.isEmpty == true) ? nil : $expanded, volume: volume) { model.browse(url) }
+                .contextMenu {
+                    FolderMenu(url: url)
+                    if pinned {
+                        Divider()
+                        Button("Move Up") { services.movePin(url.path, by: -1) }
+                        Button("Move Down") { services.movePin(url.path, by: 1) }
+                    }
+                }
             if expanded, let kids = children {
                 ForEach(kids, id: \.self) { c in
                     NavFolder(url: c, title: c.lastPathComponent, symbol: "folder.fill", tint: Color(Theme.folder), depth: depth + 1, model: model)
@@ -526,7 +605,7 @@ struct PaneView: View {
                     .accessibilityLabel("Query error: \(e)")
             }
             ZStack {
-                ResultsTable(model: model)
+                if model.viewMode == .details { ResultsTable(model: model) } else { IconGrid(model: model) }
                 emptyState
             }
             .overlay(alignment: .top) {
@@ -596,6 +675,9 @@ struct StatusBar: View {
         let sel = model.selection
         HStack(spacing: 14) {
             Text(countText).monospacedDigit()
+            if sel.isEmpty, model.mode != .search, let st = model.stats {
+                Text(bytes.string(fromByteCount: st.bytesHere) + (st.recursive ? " here  ·  \(bytes.string(fromByteCount: st.totalBytes)) with subfolders" : "")).monospacedDigit()
+            }
             if !sel.isEmpty {
                 Text("\(sel.count) item\(sel.count == 1 ? "" : "s") selected" + selSize(sel)).monospacedDigit()
             }
@@ -607,6 +689,13 @@ struct StatusBar: View {
             }
             Spacer()
             if s.isBusy { ProgressView().controlSize(.mini); Text(s.phase).lineLimit(1).truncationMode(.middle) }
+            if model.mode != .search, let v = model.stats?.volume {
+                HStack(spacing: 5) {
+                    Image(systemName: "internaldrive")
+                    UsageBar(fraction: v.fraction).frame(width: 50)
+                    Text("\(v.name): \(v.freeText)").monospacedDigit()
+                }
+            }
             Button { showCoverage.toggle() } label: {
                 HStack(spacing: 4) {
                     if s.unreadableDirectories > 0 || !s.offlineRoots.isEmpty { Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange) }
@@ -661,6 +750,8 @@ struct PreviewPane: View {
                 .font(.system(size: 11))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(10)
+            } else if sel.isEmpty, model.mode != .search, let st = model.stats {
+                StatsPanel(stats: st, model: model)
             } else {
                 Spacer()
                 Image(systemName: sel.isEmpty ? "eye" : sel.count > 1 ? "square.stack" : "folder")

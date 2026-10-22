@@ -83,6 +83,12 @@ final class PaneModel: ObservableObject, Identifiable {
     @Published var ascending = true
     @Published var operation: OperationState?
     @Published var selection: [RowInfo] = []
+    @Published var viewMode: ViewMode = ViewMode(rawValue: UserDefaults.standard.string(forKey: "viewMode") ?? "") ?? .details {
+        didSet { UserDefaults.standard.set(viewMode.rawValue, forKey: "viewMode"); reloadToken += 1 }
+    }
+    @Published var stats: FolderStats?
+    @Published var statsLoading = false
+    private var statsGen = 0
     @Published var renameTarget: RowInfo?
     @Published var batchRenameTargets: [URL] = []
     /// Incremented to ask the table to take keyboard focus.
@@ -221,6 +227,23 @@ final class PaneModel: ObservableObject, Identifiable {
                 self.warnings = []
                 self.info = err == nil ? "\(items.count.formatted()) item\(items.count == 1 ? "" : "s")" : ""
                 self.reloadToken += 1
+                if err == nil { self.computeStats(url, items) } else { self.stats = nil }
+            }
+        }
+    }
+
+    func computeStats(_ url: URL, _ items: [RowInfo]) {
+        statsGen += 1
+        let gen = statsGen
+        statsLoading = true
+        let index = services.service.index
+        let hidden = services.showHidden
+        DispatchQueue.global(qos: .utility).async {
+            let s = FolderStats.compute(url: url, items: items, index: index, includeHidden: hidden)
+            DispatchQueue.main.async {
+                guard gen == self.statsGen else { return }
+                self.stats = s
+                self.statsLoading = false
             }
         }
     }
@@ -311,6 +334,18 @@ final class PaneModel: ObservableObject, Identifiable {
         }
         pendingSelect = made.map(\.path)
         refresh()
+    }
+
+    func newFile(_ kind: NewFileKind) {
+        guard let dir = currentFolder else { NSSound.beep(); return }
+        do {
+            let u = try FileOps.newFile(in: dir, name: kind.fileName, contents: Data(kind.template.utf8))
+            pendingSelect = [u.path]
+            refresh()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                self.renameTarget = RowInfo(path: u.path, name: u.lastPathComponent, parentPath: dir.path, isDir: false, isPackage: false, size: 0, mtime: 0, exists: true)
+            }
+        } catch { presentError(error) }
     }
 
     func newFolder(undo: UndoManager?) {

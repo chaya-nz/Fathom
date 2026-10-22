@@ -318,6 +318,15 @@ final class FileOpsTests: XCTestCase {
         XCTAssertEqual(r.lastPathComponent, "A.txt")
     }
 
+    func testNewFileNeverOverwrites() throws {
+        let fx = try Fixture()
+        try Data("keep".utf8).write(to: fx.root.appendingPathComponent("New Text Document.txt"))
+        let u = try FileOps.newFile(in: fx.root, name: "New Text Document.txt", contents: Data("x".utf8))
+        XCTAssertEqual(u.lastPathComponent, "New Text Document 2.txt")
+        XCTAssertEqual(try String(contentsOf: fx.root.appendingPathComponent("New Text Document.txt")), "keep")
+        XCTAssertEqual(try String(contentsOf: u), "x")
+    }
+
     func testCopyConflictPolicies() throws {
         let fx = try Fixture()
         let src = try fx.file("src/f.txt", bytes: 3)

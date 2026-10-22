@@ -23,6 +23,9 @@ final class AppServices: ObservableObject {
     @Published var saved: [SavedSearch]
     @Published var showHidden: Bool { didSet { defaults.set(showHidden, forKey: "showHidden"); NotificationCenter.default.post(name: Self.indexChanged, object: nil) } }
     @Published var descendIntoPackages: Bool { didSet { defaults.set(descendIntoPackages, forKey: "descendIntoPackages") } }
+    /// Quick access pins (folder paths), in display order.
+    @Published var pins: [String] { didSet { defaults.set(pins, forKey: "pins") } }
+    @Published var appearance: AppearanceChoice { didSet { defaults.set(appearance.rawValue, forKey: "appearance"); appearance.apply() } }
     @Published var hotKey: HotKeyChoice { didSet { defaults.set(hotKey.rawValue, forKey: "hotKey"); HotKeyCenter.shared.register(hotKey) } }
 
     private let defaults = UserDefaults.standard
@@ -37,10 +40,15 @@ final class AppServices: ObservableObject {
         showHidden = d.bool(forKey: "showHidden")
         descendIntoPackages = d.bool(forKey: "descendIntoPackages")
         hotKey = HotKeyChoice(rawValue: d.string(forKey: "hotKey") ?? "") ?? .ctrlOptSpace
+        let h = NSHomeDirectory()
+        pins = d.stringArray(forKey: "pins") ?? (["Desktop", "Downloads", "Documents", "Pictures", "Music", "Movies"].map { h + "/" + $0 } + ["/Applications"])
+            .filter { FileManager.default.fileExists(atPath: $0) }
+        appearance = AppearanceChoice(rawValue: d.string(forKey: "appearance") ?? "") ?? .system
         service = IndexService(storeURL: IndexService.defaultStoreURL, options: IndexerOptions(descendIntoPackages: d.bool(forKey: "descendIntoPackages")))
         service.onChange = { [weak self] in DispatchQueue.main.async { self?.indexDidChange() } }
         service.start(roots: roots)
         status = service.status
+        appearance.apply()
 
         timer = Timer.scheduledTimer(withTimeInterval: 0.75, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { guard let self else { return }; let s = self.service.status; if s != self.status { self.status = s } }
@@ -82,6 +90,20 @@ final class AppServices: ObservableObject {
         p.prompt = "Index"; p.message = "Choose folders or volumes to index."
         if p.runModal() == .OK { for u in p.urls { addRoot(u.path) } }
     }
+
+    // MARK: Quick access
+
+    func pin(_ url: URL) {
+        let p = url.standardizedFileURL.path
+        if !pins.contains(p) { pins.append(p) }
+    }
+    func unpin(_ path: String) { pins.removeAll { $0 == path } }
+    func movePin(_ path: String, by delta: Int) {
+        guard let i = pins.firstIndex(of: path) else { return }
+        let j = max(0, min(pins.count - 1, i + delta)); guard i != j else { return }
+        pins.swapAt(i, j)
+    }
+    func isPinned(_ url: URL) -> Bool { pins.contains(url.standardizedFileURL.path) }
 
     // MARK: History & saved searches
 
@@ -136,5 +158,14 @@ final class TypeInfo: @unchecked Sendable {
         let i = NSWorkspace.shared.icon(for: t)
         icons[key] = i
         return i
+    }
+}
+
+enum AppearanceChoice: String, CaseIterable, Identifiable {
+    case system, light, dark
+    var id: String { rawValue }
+    var label: String { rawValue.capitalized }
+    @MainActor func apply() {
+        NSApp?.appearance = self == .system ? nil : NSAppearance(named: self == .dark ? .darkAqua : .aqua)
     }
 }

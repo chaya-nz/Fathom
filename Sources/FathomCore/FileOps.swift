@@ -99,6 +99,25 @@ public enum FileOps {
         return u
     }
 
+    /// Creates a new file with a unique name ("New Text Document.txt", "… 2.txt").
+    /// Uses O_EXCL so an existing file is never truncated.
+    public static func newFile(in dir: URL, name: String, contents: Data = Data()) throws -> URL {
+        try validateName(name)
+        for _ in 0..<5 {
+            let u = uniqueURL(in: dir, name: name)
+            let fd = open(u.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o644)
+            if fd < 0 {
+                if errno == EEXIST { continue }   // lost a race; pick the next name
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [NSLocalizedDescriptionKey: "Couldn't create “\(u.lastPathComponent)”: \(String(cString: strerror(errno)))"])
+            }
+            let ok = contents.withUnsafeBytes { b in b.count == 0 || write(fd, b.baseAddress!, b.count) == b.count }
+            close(fd)
+            if !ok { throw NSError(domain: NSPOSIXErrorDomain, code: Int(EIO), userInfo: [NSLocalizedDescriptionKey: "Couldn't write “\(u.lastPathComponent)”"]) }
+            return u
+        }
+        throw FileOpError.exists(name)
+    }
+
     /// Moves items to the Trash. Returns per-item results with the URL in the Trash
     /// (needed for undo); never deletes permanently.
     public static func trash(_ urls: [URL]) -> OpReport {
