@@ -6,6 +6,22 @@ import FathomCore
 /// NSTableView subclass: keyboard workflow and Quick Look panel control.
 @MainActor final class FileTableView: NSTableView, QLPreviewPanelDataSource, QLPreviewPanelDelegate {
     weak var coordinator: ResultsTable.Coordinator?
+    var hoverRow = -1
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self))
+    }
+    override func mouseMoved(with e: NSEvent) { setHover(row(at: convert(e.locationInWindow, from: nil))) }
+    override func mouseExited(with e: NSEvent) { setHover(-1) }
+    private func setHover(_ r: Int) {
+        guard r != hoverRow else { return }
+        for old in [hoverRow, r] where old >= 0 && old < numberOfRows {
+            if let v = rowView(atRow: old, makeIfNecessary: false) as? ExplorerRowView { v.hovered = old == r }
+        }
+        hoverRow = r
+    }
 
     override func keyDown(with e: NSEvent) {
         let cmd = e.modifierFlags.contains(.command)
@@ -19,6 +35,7 @@ import FathomCore
         case 53:      coordinator?.model.focusSearchToken += 1            // Esc → search field
         case 8 where cmd && opt: coordinator?.model.copyPaths(coordinator?.selectedRows() ?? [])  // ⌥⌘C
         case 8 where cmd: coordinator?.model.copyFiles(coordinator?.selectedRows() ?? [])         // ⌘C
+        case 7 where cmd: coordinator?.model.cutFiles(coordinator?.selectedRows() ?? [])        // ⌘X
         case 9 where cmd: coordinator?.model.paste(undo: window?.undoManager)                     // ⌘V
         default: super.keyDown(with: e)
         }
@@ -51,23 +68,27 @@ struct ResultsTable: NSViewRepresentable {
     func makeNSView(context: Context) -> NSScrollView {
         let table = FileTableView()
         table.coordinator = context.coordinator
-        table.style = .inset
-        table.usesAlternatingRowBackgroundColors = true
+        table.style = .plain
+        table.usesAlternatingRowBackgroundColors = false
+        table.backgroundColor = Theme.content
+        table.gridStyleMask = []
+        table.selectionHighlightStyle = .regular
         table.allowsMultipleSelection = true
         table.allowsColumnReordering = true
         table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
-        table.rowHeight = 22
-        table.intercellSpacing = NSSize(width: 6, height: 2)
+        table.rowHeight = 26
+        table.intercellSpacing = NSSize(width: 0, height: 0)
         table.setAccessibilityLabel("Results")
-        let cols: [(SortColumn, String, CGFloat)] = [(.name, "Name", 300), (.path, "Location", 320), (.kind, "Kind", 130), (.size, "Size", 80), (.modified, "Date Modified", 150)]
+        let cols: [(SortColumn, String, CGFloat)] = [(.name, "Name", 320), (.modified, "Date modified", 150), (.kind, "Type", 150), (.size, "Size", 90), (.path, "Folder", 320)]
         for (id, title, w) in cols {
             let c = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(id.rawValue))
             c.title = title; c.width = w; c.minWidth = 50
             c.sortDescriptorPrototype = NSSortDescriptor(key: id.rawValue, ascending: true)
+            c.headerCell.attributedStringValue = NSAttributedString(string: title, attributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor.secondaryLabelColor])
             if id == .size { c.headerCell.alignment = .right }
             table.addTableColumn(c)
         }
-        table.autosaveName = "FathomResults"
+        table.autosaveName = "FathomExplorerColumns"
         table.autosaveTableColumns = true
         table.sortDescriptors = [NSSortDescriptor(key: model.sortColumn.rawValue, ascending: model.ascending)]
         table.dataSource = context.coordinator
@@ -84,6 +105,8 @@ struct ResultsTable: NSViewRepresentable {
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = true
         scroll.autohidesScrollers = true
+        scroll.drawsBackground = true
+        scroll.backgroundColor = Theme.content
         context.coordinator.table = table
         return scroll
     }
@@ -91,6 +114,8 @@ struct ResultsTable: NSViewRepresentable {
     func updateNSView(_ nsView: NSScrollView, context: Context) {
         let c = context.coordinator
         c.model = model
+        // Explorer shows the Folder column only for search results.
+        c.table?.tableColumn(withIdentifier: NSUserInterfaceItemIdentifier(SortColumn.path.rawValue))?.isHidden = model.mode != .search
         if c.lastReload != model.reloadToken {
             c.lastReload = model.reloadToken
             c.reloadPreservingSelection()
@@ -112,9 +137,20 @@ struct ResultsTable: NSViewRepresentable {
         var lastFocus = 0
         private var rows: RowSource
         private let dateFormatter: DateFormatter = {
-            let f = DateFormatter(); f.dateStyle = .medium; f.timeStyle = .short; f.doesRelativeDateFormatting = true; return f
+            let f = DateFormatter(); f.dateStyle = .short; f.timeStyle = .short; return f
         }()
         private let sizeFormatter = ByteCountFormatter()
+        static let folderIcon: NSImage = {
+            let cfg = NSImage.SymbolConfiguration(pointSize: 14, weight: .regular).applying(.init(paletteColors: [Theme.folder]))
+            return NSImage(systemSymbolName: "folder.fill", accessibilityDescription: "Folder")!.withSymbolConfiguration(cfg)!
+        }()
+
+        func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+            let v = (tableView.makeView(withIdentifier: ExplorerRowView.ident, owner: nil) as? ExplorerRowView) ?? ExplorerRowView()
+            v.identifier = ExplorerRowView.ident
+            v.hovered = (tableView as? FileTableView)?.hoverRow == row
+            return v
+        }
 
         init(model: PaneModel) { self.model = model; self.rows = model.rows }
 
@@ -152,7 +188,7 @@ struct ResultsTable: NSViewRepresentable {
             switch SortColumn(rawValue: col.identifier.rawValue)! {
             case .name:
                 tf.stringValue = r.name
-                cell.imageView?.image = TypeInfo.shared.icon(path: r.path, ext: r.ext, isDir: r.isDir, isPackage: r.isPackage)
+                cell.imageView?.image = r.isDir && !r.isPackage ? Coordinator.folderIcon : TypeInfo.shared.icon(path: r.path, ext: r.ext, isDir: r.isDir, isPackage: r.isPackage)
                 cell.setAccessibilityLabel("\(r.name), \(r.isDir ? "folder" : TypeInfo.shared.kind(ext: r.ext, isDir: false))")
             case .path: tf.stringValue = (r.parentPath as NSString).abbreviatingWithTildeInPath; tf.lineBreakMode = .byTruncatingHead
             case .kind: tf.stringValue = TypeInfo.shared.kind(ext: r.ext, isDir: r.isDir, isPackage: r.isPackage)
@@ -169,7 +205,7 @@ struct ResultsTable: NSViewRepresentable {
             cell.identifier = id
             let tf = NSTextField(labelWithString: "")
             tf.lineBreakMode = .byTruncatingMiddle
-            tf.font = .systemFont(ofSize: NSFont.systemFontSize)
+            tf.font = .systemFont(ofSize: 12)
             tf.translatesAutoresizingMaskIntoConstraints = false
             cell.addSubview(tf); cell.textField = tf
             if withImage {
@@ -177,16 +213,16 @@ struct ResultsTable: NSViewRepresentable {
                 iv.imageScaling = .scaleProportionallyUpOrDown
                 cell.addSubview(iv); cell.imageView = iv
                 NSLayoutConstraint.activate([
-                    iv.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 2),
+                    iv.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 8),
                     iv.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
                     iv.widthAnchor.constraint(equalToConstant: 16), iv.heightAnchor.constraint(equalToConstant: 16),
                     tf.leadingAnchor.constraint(equalTo: iv.trailingAnchor, constant: 6),
                 ])
             } else {
-                tf.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 2).isActive = true
+                tf.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 8).isActive = true
             }
             NSLayoutConstraint.activate([
-                tf.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -2),
+                tf.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -8),
                 tf.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
             ])
             return cell
@@ -264,6 +300,7 @@ struct ResultsTable: NSViewRepresentable {
                 add("Duplicate", #selector(menuDuplicate))
                 add("Move to Trash", #selector(menuTrash), key: "\u{8}", mods: .command)
                 menu.addItem(.separator())
+                add("Cut", #selector(menuCut), key: "x", mods: .command)
                 add("Copy", #selector(menuCopy), key: "c", mods: .command)
                 add("Copy Path", #selector(menuCopyPath), key: "c", mods: [.command, .option])
             }
@@ -290,6 +327,7 @@ struct ResultsTable: NSViewRepresentable {
         @objc func menuBatchRename() { model.batchRenameTargets = targetRows().map(\.url) }
         @objc func menuDuplicate() { model.duplicate(targetRows(), undo: table?.window?.undoManager) }
         @objc func menuTrash() { model.trash(targetRows(), undo: table?.window?.undoManager) }
+        @objc func menuCut() { model.cutFiles(targetRows()) }
         @objc func menuCopy() { model.copyFiles(targetRows()) }
         @objc func menuCopyPath() { model.copyPaths(targetRows()) }
         @objc func menuNewFolder() { model.newFolder(undo: table?.window?.undoManager) }
@@ -330,5 +368,27 @@ struct ResultsTable: NSViewRepresentable {
             }
             return model.currentFolder
         }
+    }
+}
+
+/// Row with Explorer-style flat hover and selection fills; text stays dark on selection.
+final class ExplorerRowView: NSTableRowView {
+    static let ident = NSUserInterfaceItemIdentifier("ExplorerRow")
+    var hovered = false { didSet { if hovered != oldValue { needsDisplay = true } } }
+
+    override var interiorBackgroundStyle: NSView.BackgroundStyle { .normal }
+
+    override func drawBackground(in dirtyRect: NSRect) {
+        Theme.content.setFill(); bounds.fill()
+        if hovered && !isSelected {
+            Theme.hover.setFill()
+            NSBezierPath(roundedRect: bounds.insetBy(dx: 2, dy: 1), xRadius: 3, yRadius: 3).fill()
+        }
+    }
+
+    override func drawSelection(in dirtyRect: NSRect) {
+        let active = window?.isKeyWindow == true && (window?.firstResponder as? NSView).map { $0.isDescendant(of: superview ?? self) } == true
+        (active ? Theme.selection : Theme.selectionInactive).setFill()
+        NSBezierPath(roundedRect: bounds.insetBy(dx: 2, dy: 1), xRadius: 3, yRadius: 3).fill()
     }
 }

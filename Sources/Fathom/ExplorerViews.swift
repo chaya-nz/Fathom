@@ -1,0 +1,620 @@
+import AppKit
+import SwiftUI
+import FathomCore
+
+/// Colours for the Explorer-style look, with light and dark variants.
+enum Theme {
+    static func dyn(_ light: NSColor, _ dark: NSColor) -> NSColor {
+        NSColor(name: nil) { $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light }
+    }
+    static func hex(_ v: UInt32) -> NSColor {
+        NSColor(srgbRed: CGFloat(v >> 16 & 0xFF) / 255, green: CGFloat(v >> 8 & 0xFF) / 255, blue: CGFloat(v & 0xFF) / 255, alpha: 1)
+    }
+    static let content = dyn(hex(0xFFFFFF), hex(0x191919))
+    static let chrome = dyn(hex(0xF3F3F3), hex(0x202020))
+    static let navPane = dyn(hex(0xFAFAFA), hex(0x1C1C1C))
+    static let border = dyn(hex(0xE0E0E0), hex(0x333333))
+    static let field = dyn(hex(0xFFFFFF), hex(0x2B2B2B))
+    static let selection = dyn(hex(0xCCE8FF), hex(0x3B4F63))
+    static let selectionInactive = dyn(hex(0xD9D9D9), hex(0x383838))
+    static let hover = dyn(hex(0xE5F3FF), hex(0x2A2F35))
+    static let folder = hex(0xF4C142)
+    static let accent = hex(0x0067C0)
+}
+
+// MARK: - Window
+
+struct BrowserWindow: View {
+    @StateObject private var left = PaneModel()
+    @StateObject private var right = PaneModel()
+    @State private var dual = false
+    @State private var activeRight = false
+    @State private var showNav = true
+    @EnvironmentObject var services: AppServices
+
+    var active: PaneModel { dual && activeRight ? right : left }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            CommandBar(model: active, dual: $dual, showNav: $showNav)
+            Rectangle().fill(Color(Theme.border)).frame(height: 1)
+            HStack(spacing: 0) {
+                if showNav {
+                    NavPane(model: active)
+                        .frame(width: 230)
+                    Rectangle().fill(Color(Theme.border)).frame(width: 1)
+                }
+                if dual {
+                    HSplitView {
+                        PaneView(model: left, isActive: !activeRight)
+                            .simultaneousGesture(TapGesture().onEnded { activeRight = false })
+                        PaneView(model: right, isActive: activeRight)
+                            .simultaneousGesture(TapGesture().onEnded { activeRight = true })
+                    }
+                } else {
+                    PaneView(model: left, isActive: true)
+                }
+            }
+        }
+        .background(Color(Theme.content))
+        .navigationTitle(title)
+        .background(WindowTabbing())
+        .frame(minWidth: 820, minHeight: 460)
+        .onAppear { if left.mode == .search && left.query.isEmpty { left.browse(FileManager.default.homeDirectoryForCurrentUser) } }
+    }
+
+    var title: String {
+        switch active.mode {
+        case .search: return active.query.isEmpty ? "Search" : "\(active.query) - Search Results"
+        case .browse(let u): return FileManager.default.displayName(atPath: u.path)
+        }
+    }
+}
+
+// MARK: - Command bar
+
+struct CommandBar: View {
+    @ObservedObject var model: PaneModel
+    @Binding var dual: Bool
+    @Binding var showNav: Bool
+    @EnvironmentObject var services: AppServices
+    @Environment(\.undoManager) private var undo
+
+    var body: some View {
+        let sel = model.selection.filter(\.exists)
+        HStack(spacing: 2) {
+            Menu {
+                Button { model.newFolder(undo: undo) } label: { Label("Folder", systemImage: "folder.badge.plus") }
+                    .disabled(model.currentFolder == nil)
+            } label: {
+                Label("New", systemImage: "plus.circle.fill")
+            }
+            .menuStyle(.borderlessButton).fixedSize().padding(.horizontal, 8)
+            .help("Create a new item")
+            divider
+            cmd("scissors", "Cut", disabled: sel.isEmpty) { model.cutFiles(sel) }
+            cmd("doc.on.doc", "Copy", disabled: sel.isEmpty) { model.copyFiles(sel) }
+            cmd("doc.on.clipboard", "Paste", disabled: model.currentFolder == nil) { model.paste(undo: undo) }
+            cmd("pencil.line", "Rename", disabled: sel.isEmpty) {
+                if sel.count == 1 { model.renameTarget = sel[0] } else { model.batchRenameTargets = sel.map(\.url) }
+            }
+            cmd("square.and.arrow.up", "Share", disabled: sel.isEmpty) { share(sel) }
+            cmd("trash", "Delete", disabled: sel.isEmpty) { model.trash(sel, undo: undo) }
+            divider
+            Menu {
+                Picker("Sort by", selection: Binding(get: { model.sortColumn }, set: { model.setSort($0, ascending: model.ascending) })) {
+                    Text("Name").tag(SortColumn.name)
+                    Text("Date modified").tag(SortColumn.modified)
+                    Text("Type").tag(SortColumn.kind)
+                    Text("Size").tag(SortColumn.size)
+                    if model.mode == .search { Text("Folder").tag(SortColumn.path) }
+                }.pickerStyle(.inline)
+                Divider()
+                Picker("Order", selection: Binding(get: { model.ascending }, set: { model.setSort(model.sortColumn, ascending: $0) })) {
+                    Text("Ascending").tag(true)
+                    Text("Descending").tag(false)
+                }.pickerStyle(.inline)
+            } label: { Label("Sort", systemImage: "arrow.up.arrow.down") }
+                .menuStyle(.borderlessButton).fixedSize().padding(.horizontal, 6)
+            Menu {
+                Toggle("Navigation pane", isOn: $showNav)
+                Toggle("Dual pane", isOn: $dual)
+                Divider()
+                Toggle("Hidden items", isOn: $services.showHidden)
+            } label: { Label("View", systemImage: "rectangle.grid.1x2") }
+                .menuStyle(.borderlessButton).fixedSize().padding(.horizontal, 6)
+            Spacer()
+            Menu {
+                Button("Select all") { NSApp.sendAction(#selector(NSTableView.selectAll(_:)), to: nil, from: nil) }
+                Button("Show in Finder") { model.reveal(sel.isEmpty ? (model.currentFolder.map { [RowInfo(path: $0.path, name: $0.lastPathComponent, parentPath: $0.deletingLastPathComponent().path, isDir: true, isPackage: false, size: 0, mtime: 0, exists: true)] } ?? []) : sel) }
+                Button("Copy path") { model.copyPaths(sel) }.disabled(sel.isEmpty)
+                Divider()
+                Button("Rescan index") { services.service.rescanAll() }
+                SettingsLink { Text("Options…") }
+            } label: { Image(systemName: "ellipsis") }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().padding(.horizontal, 10)
+                .accessibilityLabel("More options")
+        }
+        .labelStyle(.titleAndIcon)
+        .font(.system(size: 12))
+        .padding(.horizontal, 8).frame(height: 40)
+        .background(Color(Theme.chrome))
+    }
+
+    var divider: some View { Rectangle().fill(Color(Theme.border)).frame(width: 1, height: 22).padding(.horizontal, 4) }
+
+    func cmd(_ symbol: String, _ title: String, disabled: Bool, action: @escaping () -> Void) -> some View {
+        CommandButton(symbol: symbol, title: title, action: action).disabled(disabled)
+    }
+
+    func share(_ rows: [RowInfo]) {
+        guard let v = NSApp.keyWindow?.contentView else { return }
+        let picker = NSSharingServicePicker(items: rows.map(\.url))
+        picker.show(relativeTo: NSRect(x: 300, y: v.bounds.height - 40, width: 1, height: 1), of: v, preferredEdge: .minY)
+    }
+}
+
+/// Icon-only command with a hover background and tooltip, like Explorer's command bar.
+struct CommandButton: View {
+    let symbol: String
+    let title: String
+    let action: () -> Void
+    @State private var hover = false
+    @Environment(\.isEnabled) private var enabled
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 14))
+                .frame(width: 32, height: 28)
+                .foregroundStyle(enabled ? Color.primary : Color.secondary.opacity(0.5))
+                .background(RoundedRectangle(cornerRadius: 4).fill(hover && enabled ? Color(Theme.hover) : .clear))
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+        .help(title)
+        .accessibilityLabel(title)
+    }
+}
+
+// MARK: - Address row
+
+struct AddressRow: View {
+    @ObservedObject var model: PaneModel
+    @EnvironmentObject var services: AppServices
+    @FocusState var searchFocused: Bool
+    @State private var editingPath = false
+    @State private var pathText = ""
+    @FocusState private var pathFocused: Bool
+    @State private var showHelp = false
+
+    var body: some View {
+        HStack(spacing: 4) {
+            CommandButton(symbol: "arrow.left", title: "Back (⌘[)") { model.goBack() }.disabled(!model.canGoBack)
+                .keyboardShortcut("[", modifiers: .command)
+            CommandButton(symbol: "arrow.right", title: "Forward (⌘])") { model.goForward() }.disabled(!model.canGoForward)
+                .keyboardShortcut("]", modifiers: .command)
+            CommandButton(symbol: "arrow.up", title: "Up to parent folder (⌘↑)") { model.goUp() }.disabled(model.currentFolder == nil || model.currentFolder?.path == "/")
+            CommandButton(symbol: "arrow.clockwise", title: "Refresh") { model.refresh() }
+
+            // Address bar
+            HStack(spacing: 0) {
+                if editingPath {
+                    TextField("Address", text: $pathText)
+                        .textFieldStyle(.plain).focused($pathFocused)
+                        .onSubmit(goToTypedPath)
+                        .onExitCommand { editingPath = false }
+                        .padding(.horizontal, 8)
+                } else {
+                    Image(systemName: model.mode == .search ? "magnifyingglass" : "folder.fill")
+                        .foregroundStyle(model.mode == .search ? Color.secondary : Color(Theme.folder))
+                        .padding(.leading, 8).padding(.trailing, 2)
+                    crumbs
+                    Spacer(minLength: 20)
+                        .contentShape(Rectangle())
+                        .onTapGesture { beginEdit() }
+                }
+            }
+            .frame(height: 28)
+            .background(RoundedRectangle(cornerRadius: 4).fill(Color(Theme.field)))
+            .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color(editingPath ? Theme.accent : Theme.border), lineWidth: 1))
+            .layoutPriority(1)
+
+            // Search box
+            HStack(spacing: 4) {
+                TextField(searchPlaceholder, text: Binding(get: { model.mode == .search ? model.query : "" }, set: { newValue in
+                    if model.mode != .search {
+                        // Only typing starts a search; an empty write (focus/clear) keeps browsing.
+                        if !newValue.isEmpty { model.showSearch(newValue, scope: model.currentFolder) }
+                    } else { model.query = newValue }
+                }))
+                .textFieldStyle(.plain)
+                .focused($searchFocused)
+                .onSubmit { services.recordHistory(model.query); model.focusTableToken += 1 }
+                .onKeyPress(.downArrow) { model.focusTableToken += 1; return .handled }
+                .onKeyPress(.escape) {
+                    if model.query.isEmpty { return .ignored }
+                    model.query = ""; return .handled
+                }
+                .accessibilityLabel("Search")
+                if model.mode == .search && !model.query.isEmpty {
+                    Button { model.query = "" } label: { Image(systemName: "xmark") }
+                        .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Clear search")
+                }
+                Menu {
+                    if services.history.isEmpty { Text("No recent searches") }
+                    ForEach(services.history.prefix(15), id: \.self) { h in Button(h) { model.showSearch(h, scope: model.scope) } }
+                    Divider()
+                    Button("Search syntax…") { showHelp = true }
+                    Button("Clear history") { services.clearHistory() }.disabled(services.history.isEmpty)
+                } label: { Image(systemName: "magnifyingglass") }
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                    .help("Recent searches and syntax")
+                    .popover(isPresented: $showHelp, arrowEdge: .bottom) { SyntaxHelp() }
+            }
+            .padding(.horizontal, 8)
+            .frame(width: 280, height: 28)
+            .background(RoundedRectangle(cornerRadius: 4).fill(Color(Theme.field)))
+            .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color(searchFocused ? Theme.accent : Theme.border), lineWidth: 1))
+        }
+        .font(.system(size: 12))
+        .padding(.horizontal, 6).frame(height: 40)
+        .background(Color(Theme.chrome))
+    }
+
+    var searchPlaceholder: String {
+        if let s = model.scope ?? model.currentFolder { return "Search \(FileManager.default.displayName(atPath: s.path))" }
+        return "Search all indexed locations"
+    }
+
+    @ViewBuilder var crumbs: some View {
+        switch model.mode {
+        case .browse(let u):
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 0) {
+                    ForEach(Array(components(u).enumerated()), id: \.offset) { i, c in
+                        if i > 0 { Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold)).foregroundStyle(.secondary).padding(.horizontal, 3) }
+                        CrumbButton(title: FileManager.default.displayName(atPath: c.path)) { model.browse(c) }
+                    }
+                }
+            }
+            .accessibilityElement(children: .contain).accessibilityLabel("Address")
+        case .search:
+            HStack(spacing: 4) {
+                if let s = model.scope {
+                    CrumbButton(title: FileManager.default.displayName(atPath: s.path)) { model.browse(s) }
+                    Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold)).foregroundStyle(.secondary)
+                }
+                Text(model.query.isEmpty ? "All indexed items" : "Search Results").padding(.horizontal, 4)
+            }
+        }
+    }
+
+    func components(_ url: URL) -> [URL] {
+        var out: [URL] = []; var u = url.standardizedFileURL
+        while true { out.insert(u, at: 0); if u.path == "/" { break }; u = u.deletingLastPathComponent() }
+        return out
+    }
+
+    func beginEdit() {
+        pathText = model.currentFolder?.path ?? model.scope?.path ?? NSHomeDirectory()
+        editingPath = true
+        DispatchQueue.main.async { pathFocused = true }
+    }
+
+    func goToTypedPath() {
+        editingPath = false
+        let p = (pathText.trimmingCharacters(in: .whitespaces) as NSString).expandingTildeInPath
+        var isDir: ObjCBool = false
+        if FileManager.default.fileExists(atPath: p, isDirectory: &isDir) {
+            if isDir.boolValue { model.browse(URL(fileURLWithPath: p)) } else { NSWorkspace.shared.open(URL(fileURLWithPath: p)) }
+        } else {
+            let a = NSAlert(); a.messageText = "Fathom can't find “\(pathText)”."; a.informativeText = "Check the spelling and try again."; a.runModal()
+        }
+    }
+}
+
+struct CrumbButton: View {
+    let title: String
+    let action: () -> Void
+    @State private var hover = false
+    var body: some View {
+        Button(action: action) {
+            Text(title).lineLimit(1).padding(.horizontal, 5).padding(.vertical, 3)
+                .background(RoundedRectangle(cornerRadius: 3).fill(hover ? Color(Theme.hover) : .clear))
+        }
+        .buttonStyle(.plain).onHover { hover = $0 }
+    }
+}
+
+// MARK: - Navigation pane
+
+struct NavPane: View {
+    @ObservedObject var model: PaneModel
+    @EnvironmentObject var services: AppServices
+    @State private var volumes: [URL] = []
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                NavRow(title: "Search everything", symbol: "magnifyingglass", tint: .secondary, depth: 0,
+                       selected: model.mode == .search && model.scope == nil) { model.showSearch(nil, scope: nil) }
+                NavFolder(url: FileManager.default.homeDirectoryForCurrentUser, title: "Home", symbol: "house.fill", tint: Color(Theme.accent), depth: 0, model: model)
+                Spacer().frame(height: 8)
+                NavHeader(title: "Quick access")
+                ForEach(quickAccess, id: \.0) { item in
+                    NavFolder(url: item.1, title: FileManager.default.displayName(atPath: item.1.path), symbol: item.2, tint: item.3, depth: 0, model: model)
+                }
+                Spacer().frame(height: 8)
+                NavHeader(title: "This Mac")
+                ForEach(volumes, id: \.self) { v in
+                    NavFolder(url: v, title: volumeTitle(v), symbol: v.path == "/" ? "internaldrive.fill" : "externaldrive.fill", tint: .secondary, depth: 0, model: model)
+                }
+                if !services.saved.isEmpty {
+                    Spacer().frame(height: 8)
+                    NavHeader(title: "Saved searches")
+                    ForEach(services.saved) { s in
+                        NavRow(title: s.name, symbol: "star.fill", tint: .yellow, depth: 0, selected: model.mode == .search && model.query == s.query) {
+                            model.showSearch(s.query, scope: nil)
+                        }
+                        .contextMenu { Button("Delete") { services.deleteSaved(s) } }
+                        .help(s.query)
+                    }
+                }
+            }
+            .padding(.vertical, 6)
+        }
+        .background(Color(Theme.navPane))
+        .font(.system(size: 12))
+        .onAppear(perform: loadVolumes)
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)) { _ in loadVolumes() }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didUnmountNotification)) { _ in loadVolumes() }
+        .accessibilityLabel("Navigation pane")
+    }
+
+    var quickAccess: [(String, URL, String, Color)] {
+        let h = FileManager.default.homeDirectoryForCurrentUser
+        let items: [(String, String, Color)] = [
+            ("Desktop", "menubar.dock.rectangle", Color(Theme.accent)),
+            ("Downloads", "arrow.down.circle.fill", .green),
+            ("Documents", "doc.fill", Color(Theme.accent)),
+            ("Pictures", "photo.fill", .teal),
+            ("Music", "music.note", .orange),
+            ("Movies", "film.fill", .purple),
+        ]
+        var out = items.map { ($0.0, h.appendingPathComponent($0.0), $0.1, $0.2) }
+        out.append(("Applications", URL(fileURLWithPath: "/Applications"), "square.grid.2x2.fill", Color(Theme.accent)))
+        return out.filter { FileManager.default.fileExists(atPath: $0.1.path) }
+    }
+
+    func volumeTitle(_ v: URL) -> String {
+        let name = FileManager.default.displayName(atPath: v.path)
+        return v.path == "/" ? "\(name) (/)" : name
+    }
+
+    func loadVolumes() {
+        volumes = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: nil, options: [.skipHiddenVolumes]) ?? []
+    }
+}
+
+struct NavHeader: View {
+    let title: String
+    var body: some View {
+        Text(title).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+            .padding(.leading, 14).padding(.vertical, 4)
+    }
+}
+
+struct NavRow: View {
+    let title: String
+    let symbol: String
+    let tint: Color
+    let depth: Int
+    var selected = false
+    var expander: Binding<Bool>? = nil
+    let action: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Group {
+                if let e = expander {
+                    Button { e.wrappedValue.toggle() } label: {
+                        Image(systemName: e.wrappedValue ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 8, weight: .bold)).foregroundStyle(.secondary)
+                            .frame(width: 14, height: 20).contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityLabel(e.wrappedValue ? "Collapse" : "Expand")
+                } else { Color.clear.frame(width: 14) }
+            }
+            Image(systemName: symbol).foregroundStyle(tint).frame(width: 18)
+            Text(title).lineLimit(1).truncationMode(.middle)
+            Spacer(minLength: 0)
+        }
+        .padding(.leading, CGFloat(4 + depth * 14)).padding(.trailing, 6)
+        .frame(height: 26)
+        .background(RoundedRectangle(cornerRadius: 4).fill(selected ? Color(Theme.selection) : hover ? Color(Theme.hover) : .clear).padding(.horizontal, 4))
+        .contentShape(Rectangle())
+        .onTapGesture(perform: action)
+        .onHover { hover = $0 }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+/// Lazily expanding folder node of the navigation tree.
+struct NavFolder: View {
+    let url: URL
+    let title: String
+    let symbol: String
+    let tint: Color
+    let depth: Int
+    @ObservedObject var model: PaneModel
+    @State private var expanded = false
+    @State private var children: [URL]?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            NavRow(title: title, symbol: symbol, tint: tint, depth: depth,
+                   selected: model.currentFolder?.standardizedFileURL.path == url.standardizedFileURL.path,
+                   expander: (children?.isEmpty == true) ? nil : $expanded) { model.browse(url) }
+            if expanded, let kids = children {
+                ForEach(kids, id: \.self) { c in
+                    NavFolder(url: c, title: c.lastPathComponent, symbol: "folder.fill", tint: Color(Theme.folder), depth: depth + 1, model: model)
+                }
+            }
+        }
+        .onChange(of: expanded) { _, e in if e { load() } }
+        .onAppear { if depth > 0 && children == nil { probe() } }
+    }
+
+    func subfolders(limit: Int = .max) -> [URL] {
+        let opts: FileManager.DirectoryEnumerationOptions = AppServices.shared.showHidden ? [] : [.skipsHiddenFiles]
+        let urls = (try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: [.isDirectoryKey, .isPackageKey], options: opts)) ?? []
+        var out: [URL] = []
+        for u in urls {
+            let v = try? u.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
+            if v?.isDirectory == true && v?.isPackage != true { out.append(u); if out.count >= limit { break } }
+        }
+        return out.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+    }
+
+    /// Cheap check so leaf folders show no expander.
+    func probe() { if subfolders(limit: 1).isEmpty { children = [] } }
+    func load() { children = subfolders() }
+}
+
+// MARK: - Pane
+
+struct PaneView: View {
+    @ObservedObject var model: PaneModel
+    var isActive: Bool
+    var compact = false
+    @EnvironmentObject var services: AppServices
+    @FocusState private var searchFocused: Bool
+    @Environment(\.undoManager) private var undo
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if compact {
+                CompactSearchField(model: model, focused: $searchFocused)
+            } else {
+                AddressRow(model: model, searchFocused: _searchFocused)
+                Rectangle().fill(Color(Theme.border)).frame(height: 1)
+            }
+            if let e = model.queryError {
+                Label(e, systemImage: "exclamationmark.triangle.fill")
+                    .font(.callout).foregroundStyle(.orange)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12).padding(.vertical, 6)
+                    .background(Color(Theme.content))
+                    .accessibilityLabel("Query error: \(e)")
+            }
+            ZStack {
+                ResultsTable(model: model)
+                emptyState
+            }
+            .overlay(alignment: .top) {
+                if isActive && !compact { Rectangle().fill(Color(Theme.accent)).frame(height: 2).opacity(0.0) }
+            }
+            Rectangle().fill(Color(Theme.border)).frame(height: 1)
+            StatusBar(model: model)
+        }
+        .onChange(of: model.focusSearchToken) { _, _ in searchFocused = true }
+        .focusedSceneValue(\.pane, isActive ? model : nil)
+        .sheet(item: $model.renameTarget) { r in RenameSheet(row: r) { model.rename(r, to: $0, undo: undo) } }
+        .sheet(isPresented: Binding(get: { !model.batchRenameTargets.isEmpty }, set: { if !$0 { model.batchRenameTargets = [] } })) {
+            BatchRenameSheet(urls: model.batchRenameTargets) { rep in model.report(rep, verb: "Renamed"); model.refresh() }
+        }
+    }
+
+    @ViewBuilder var emptyState: some View {
+        if let e = model.browseError {
+            ContentUnavailableView {
+                Label("Can't Show This Folder", systemImage: "lock.fill")
+            } description: { Text(e) } actions: {
+                if e.contains("Full Disk Access") {
+                    Button("Open Privacy Settings") {
+                        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")!)
+                    }
+                }
+            }
+        } else if model.rows.count == 0 && model.queryError == nil {
+            if model.mode == .search && services.status.isBusy && services.status.entries == 0 {
+                ContentUnavailableView("Building the index…", systemImage: "hourglass", description: Text("Results appear as folders are scanned."))
+            } else if model.mode == .search && !model.query.isEmpty {
+                Text("No items match your search.").foregroundStyle(.secondary).padding(.top, 40).frame(maxHeight: .infinity, alignment: .top)
+            } else if model.mode != .search {
+                Text("This folder is empty.").foregroundStyle(.secondary).padding(.top, 40).frame(maxHeight: .infinity, alignment: .top)
+            }
+        }
+    }
+}
+
+/// Large search field for the floating quick-search panel.
+struct CompactSearchField: View {
+    @ObservedObject var model: PaneModel
+    var focused: FocusState<Bool>.Binding
+    @EnvironmentObject var services: AppServices
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField("Search all indexed locations", text: $model.query)
+                .textFieldStyle(.plain).font(.system(size: 18))
+                .focused(focused)
+                .onSubmit { services.recordHistory(model.query); model.focusTableToken += 1 }
+                .onKeyPress(.downArrow) { model.focusTableToken += 1; return .handled }
+        }
+        .padding(12)
+        .onAppear { focused.wrappedValue = true }
+    }
+}
+
+struct StatusBar: View {
+    @ObservedObject var model: PaneModel
+    @EnvironmentObject var services: AppServices
+    @State private var showCoverage = false
+    private let bytes = ByteCountFormatter()
+
+    var body: some View {
+        let s = services.status
+        let sel = model.selection
+        HStack(spacing: 14) {
+            Text(countText).monospacedDigit()
+            if !sel.isEmpty {
+                Text("\(sel.count) item\(sel.count == 1 ? "" : "s") selected" + selSize(sel)).monospacedDigit()
+            }
+            if !model.warnings.isEmpty { Text(model.warnings.joined(separator: "; ")).foregroundStyle(.orange) }
+            if let op = model.operation {
+                ProgressView().controlSize(.mini)
+                Text(op.text)
+                if let c = op.cancel { Button("Stop") { c.cancel() }.controlSize(.mini) }
+            }
+            Spacer()
+            if s.isBusy { ProgressView().controlSize(.mini); Text(s.phase).lineLimit(1).truncationMode(.middle) }
+            Button { showCoverage.toggle() } label: {
+                HStack(spacing: 4) {
+                    if s.unreadableDirectories > 0 || !s.offlineRoots.isEmpty { Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange) }
+                    Text("Index: \(s.entries.formatted())").monospacedDigit()
+                }
+            }
+            .buttonStyle(.plain).help("Index coverage")
+            .popover(isPresented: $showCoverage) { CoverageView().padding().frame(width: 360) }
+        }
+        .font(.system(size: 11)).foregroundStyle(.secondary)
+        .padding(.horizontal, 12).frame(height: 24)
+        .background(Color(Theme.content))
+    }
+
+    var countText: String {
+        let n = model.rows.count
+        var t = "\(n.formatted()) item\(n == 1 ? "" : "s")"
+        if model.mode == .search, let ms = model.info.split(separator: "·").last { t += "  ·  \(ms.trimmingCharacters(in: .whitespaces))" }
+        return t
+    }
+
+    func selSize(_ sel: [RowInfo]) -> String {
+        let files = sel.filter { !$0.isDir }
+        guard !files.isEmpty else { return "" }
+        return "  \(bytes.string(fromByteCount: files.reduce(0) { $0 + $1.size }))"
+    }
+}

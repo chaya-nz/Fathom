@@ -20,6 +20,7 @@ public indirect enum QueryNode: Equatable {
     case modified(Comparison, Int64, Int64)   // unix seconds; ranges are [lo, hi)
     case kind(isFolder: Bool)
     case parent(String)                       // direct children of folder
+    case inFolder(String)                     // anywhere below folder
 }
 
 public struct TextTerm: Equatable {
@@ -224,9 +225,12 @@ public struct QueryParser {
                 return try parseSize(value)
             case "dm", "datemodified":
                 return try parseDate(value)
-            case "parent", "infolder":
+            case "parent":
                 guard !value.isEmpty else { throw QueryError("parent: needs a folder path") }
                 return .parent(Indexer.normalize((value as NSString).expandingTildeInPath))
+            case "infolder":
+                guard !value.isEmpty else { throw QueryError("infolder: needs a folder path") }
+                return .inFolder(Indexer.normalize((value as NSString).expandingTildeInPath))
             default:
                 if let exts = QueryParser.macros[key] {
                     let ext = QueryNode.ext(Set(exts))

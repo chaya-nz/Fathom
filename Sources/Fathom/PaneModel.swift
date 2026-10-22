@@ -68,6 +68,10 @@ final class PaneModel: ObservableObject, Identifiable {
     let services = AppServices.shared
 
     @Published var mode: PaneMode = .search
+    /// When searching from a folder (Explorer-style search box), results are limited to it.
+    @Published var scope: URL?
+    /// Items cut with ⌘X; the next paste moves them instead of copying.
+    var cutURLs: [URL] = []
     @Published var query = "" { didSet { if query != oldValue { runSearch() } } }
     @Published private(set) var rows: RowSource = ListRows([])
     @Published private(set) var reloadToken = 0
@@ -120,9 +124,10 @@ final class PaneModel: ObservableObject, Identifiable {
         setMode(.browse(u.deletingLastPathComponent()))
     }
     func browse(_ url: URL) { setMode(.browse(url.standardizedFileURL)) }
-    func showSearch(_ q: String? = nil) {
+    func showSearch(_ q: String? = nil, scope: URL? = nil) {
+        self.scope = scope
         setMode(.search)
-        if let q { query = q }
+        if let q { query = q } else { runSearch() }
         focusSearchToken += 1
     }
 
@@ -143,7 +148,12 @@ final class PaneModel: ObservableObject, Identifiable {
         cancel?.cancel()
         let token = CancelToken(); cancel = token
         generation += 1
-        let gen = generation, q = query
+        let gen = generation
+        let q: String = {
+            guard let sc = scope else { return query }
+            let inner = query.trimmingCharacters(in: .whitespaces)
+            return "infolder:\"\(sc.path)\"" + (inner.isEmpty ? "" : " <\(inner)>")
+        }()
         let opts = SearchOptions(includeHidden: services.showHidden)
         let (col, asc) = (sortColumn, ascending)
         let index = services.service.index
@@ -253,7 +263,13 @@ final class PaneModel: ObservableObject, Identifiable {
         pb.setString(rows.map(\.path).joined(separator: "\n"), forType: .string)
     }
 
+    func cutFiles(_ rows: [RowInfo]) {
+        copyFiles(rows)
+        cutURLs = rows.map(\.url)
+    }
+
     func copyFiles(_ rows: [RowInfo]) {
+        cutURLs = []
         let pb = NSPasteboard.general; pb.clearContents()
         pb.writeObjects(rows.map { $0.url as NSURL })
     }
@@ -262,7 +278,9 @@ final class PaneModel: ObservableObject, Identifiable {
         guard let dir = currentFolder else { NSSound.beep(); return }
         let urls = NSPasteboard.general.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
         guard !urls.isEmpty else { return }
-        transfer(urls, to: dir, mode: .copy, undo: undo)
+        let isCut = !cutURLs.isEmpty && Set(cutURLs) == Set(urls)
+        cutURLs = []
+        transfer(urls, to: dir, mode: isCut ? .move : .copy, undo: undo)
     }
 
     func trash(_ rows: [RowInfo], undo: UndoManager?) {

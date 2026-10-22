@@ -314,6 +314,10 @@ final class Program {
             if let id = index.dirByPath[p] { return ParentNode(id) }
             w.append("Folder \(p) is not in the index")
             return NotNode(Node())
+        case .inFolder(let p):
+            if let id = index.dirByPath[p] { return InFolderNode(id) }
+            w.append("Folder \(p) is not in the index")
+            return NotNode(Node())
         case .text(let t):
             var node: Node
             if t.regex {
@@ -406,6 +410,15 @@ final class ParentNode: Node {
     let p: Int32
     init(_ p: Int32) { self.p = p }
     override func matches(_ id: Int32, _ ctx: EvalContext) -> Bool { ctx.parentOf(id) == p }
+}
+final class InFolderNode: Node {
+    let dir: Int32
+    init(_ dir: Int32) { self.dir = dir }
+    override func matches(_ id: Int32, _ ctx: EvalContext) -> Bool {
+        var p = ctx.parentOf(id)
+        while p >= 0 { if p == dir { return true }; p = ctx.parentOf(p) }
+        return false
+    }
 }
 final class NumNode: Node {
     let c: Comparison, a: Int64, b: Int64, isSize: Bool

@@ -140,6 +140,11 @@ final class SearchTests: XCTestCase {
         XCTAssertEqual(try names("wfn:main", idx), [])
     }
 
+    func testInFolderIsRecursive() throws {
+        XCTAssertEqual(try names("infolder:\(fx.root.path)/Music ext:mp3", idx), ["song.mp3"])
+        XCTAssertEqual(try names("infolder:\(fx.root.path)/Docs song", idx), [])
+    }
+
     func testFullPathMatch() throws {
         XCTAssertEqual(try names("src/main", idx), ["main.swift"])
     }
