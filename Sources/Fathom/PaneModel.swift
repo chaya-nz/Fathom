@@ -225,7 +225,7 @@ final class PaneModel: ObservableObject, Identifiable {
         }
     }
 
-    static func sortList(_ items: [RowInfo], _ col: SortColumn, _ asc: Bool) -> [RowInfo] {
+    nonisolated static func sortList(_ items: [RowInfo], _ col: SortColumn, _ asc: Bool) -> [RowInfo] {
         let s: [RowInfo]
         switch col {
         case .name: s = items.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }

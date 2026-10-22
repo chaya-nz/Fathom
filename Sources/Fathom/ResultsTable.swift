@@ -4,7 +4,7 @@ import Quartz
 import FathomCore
 
 /// NSTableView subclass: keyboard workflow and Quick Look panel control.
-@MainActor final class FileTableView: NSTableView, QLPreviewPanelDataSource, QLPreviewPanelDelegate {
+@MainActor final class FileTableView: NSTableView, @preconcurrency QLPreviewPanelDataSource, @preconcurrency QLPreviewPanelDelegate {
     weak var coordinator: ResultsTable.Coordinator?
     var hoverRow = -1
 
