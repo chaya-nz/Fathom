@@ -1,0 +1,140 @@
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+import FathomCore
+
+struct SavedSearch: Codable, Hashable, Identifiable {
+    var id = UUID()
+    var name: String
+    var query: String
+}
+
+/// App-wide state: the index service, preferences, history and saved searches.
+/// Everything is stored locally (Application Support + UserDefaults); nothing leaves the Mac.
+@MainActor
+final class AppServices: ObservableObject {
+    static let shared = AppServices()
+    static let indexChanged = Notification.Name("FathomIndexChanged")
+
+    let service: IndexService
+    @Published var status = IndexStatus()
+    @Published var roots: [String]
+    @Published var history: [String]
+    @Published var saved: [SavedSearch]
+    @Published var showHidden: Bool { didSet { defaults.set(showHidden, forKey: "showHidden"); NotificationCenter.default.post(name: Self.indexChanged, object: nil) } }
+    @Published var descendIntoPackages: Bool { didSet { defaults.set(descendIntoPackages, forKey: "descendIntoPackages") } }
+    @Published var hotKey: HotKeyChoice { didSet { defaults.set(hotKey.rawValue, forKey: "hotKey"); HotKeyCenter.shared.register(hotKey) } }
+
+    private let defaults = UserDefaults.standard
+    private var notifyScheduled = false
+    private var timer: Timer?
+
+    private init() {
+        let d = UserDefaults.standard
+        roots = d.stringArray(forKey: "roots") ?? [NSHomeDirectory()]
+        history = d.stringArray(forKey: "history") ?? []
+        saved = (d.data(forKey: "saved")).flatMap { try? JSONDecoder().decode([SavedSearch].self, from: $0) } ?? []
+        showHidden = d.bool(forKey: "showHidden")
+        descendIntoPackages = d.bool(forKey: "descendIntoPackages")
+        hotKey = HotKeyChoice(rawValue: d.string(forKey: "hotKey") ?? "") ?? .ctrlOptSpace
+        service = IndexService(storeURL: IndexService.defaultStoreURL, options: IndexerOptions(descendIntoPackages: d.bool(forKey: "descendIntoPackages")))
+        service.onChange = { [weak self] in DispatchQueue.main.async { self?.indexDidChange() } }
+        service.start(roots: roots)
+        status = service.status
+
+        timer = Timer.scheduledTimer(withTimeInterval: 0.75, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { guard let self else { return }; let s = self.service.status; if s != self.status { self.status = s } }
+        }
+        let nc = NSWorkspace.shared.notificationCenter
+        for n in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification] {
+            nc.addObserver(forName: n, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.service.volumesChanged() }
+            }
+        }
+    }
+
+    /// Coalesces change notifications so result lists refresh at most ~3×/s.
+    private func indexDidChange() {
+        status = service.status
+        guard !notifyScheduled else { return }
+        notifyScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            self?.notifyScheduled = false
+            NotificationCenter.default.post(name: Self.indexChanged, object: nil)
+        }
+    }
+
+    // MARK: Roots
+
+    func addRoot(_ path: String) {
+        let p = Indexer.normalize(path)
+        guard !roots.contains(p) else { return }
+        roots.append(p); defaults.set(roots, forKey: "roots")
+        service.start(roots: roots)
+    }
+    func removeRoot(_ path: String) {
+        roots.removeAll { $0 == path }; defaults.set(roots, forKey: "roots")
+        service.start(roots: roots)
+    }
+    func chooseRoot() {
+        let p = NSOpenPanel()
+        p.canChooseDirectories = true; p.canChooseFiles = false; p.allowsMultipleSelection = true
+        p.prompt = "Index"; p.message = "Choose folders or volumes to index."
+        if p.runModal() == .OK { for u in p.urls { addRoot(u.path) } }
+    }
+
+    // MARK: History & saved searches
+
+    func recordHistory(_ q: String) {
+        let q = q.trimmingCharacters(in: .whitespaces)
+        guard !q.isEmpty else { return }
+        history.removeAll { $0 == q }; history.insert(q, at: 0)
+        if history.count > 50 { history.removeLast(history.count - 50) }
+        defaults.set(history, forKey: "history")
+    }
+    func clearHistory() { history = []; defaults.set(history, forKey: "history") }
+    func saveSearch(name: String, query: String) {
+        saved.append(SavedSearch(name: name, query: query)); persistSaved()
+    }
+    func deleteSaved(_ s: SavedSearch) { saved.removeAll { $0.id == s.id }; persistSaved() }
+    private func persistSaved() { defaults.set(try? JSONEncoder().encode(saved), forKey: "saved") }
+
+    func shutdown() { service.stop(); service.saveSync() }
+}
+
+/// Thread-safe cache for Kind strings and icons keyed by extension.
+final class TypeInfo: @unchecked Sendable {
+    static let shared = TypeInfo()
+    private let lock = NSLock()
+    private var kinds: [String: String] = [:]
+    private var icons: [String: NSImage] = [:]
+    private var appIcons: [String: NSImage] = [:]
+
+    func kind(ext: String, isDir: Bool, isPackage: Bool = false) -> String {
+        if isDir && !isPackage { return "Folder" }
+        let key = ext.lowercased()
+        lock.lock(); defer { lock.unlock() }
+        if let k = kinds[key] { return k }
+        let k = key.isEmpty ? "Document" : (UTType(filenameExtension: key)?.localizedDescription ?? "\(key.uppercased()) file")
+        kinds[key] = k
+        return k
+    }
+
+    func icon(path: String, ext: String, isDir: Bool, isPackage: Bool) -> NSImage {
+        lock.lock(); defer { lock.unlock() }
+        if isPackage || ext == "app" {
+            // Packages (apps) have per-item icons; cache a bounded number.
+            if let i = appIcons[path] { return i }
+            let i = NSWorkspace.shared.icon(forFile: path)
+            if appIcons.count > 400 { appIcons.removeAll() }
+            appIcons[path] = i
+            return i
+        }
+        let key = isDir ? "/folder" : ext.lowercased()
+        if let i = icons[key] { return i }
+        let t: UTType = isDir ? .folder : (UTType(filenameExtension: ext) ?? .data)
+        let i = NSWorkspace.shared.icon(for: t)
+        icons[key] = i
+        return i
+    }
+}

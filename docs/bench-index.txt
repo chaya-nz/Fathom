@@ -1,0 +1,18 @@
+Built 1000000 synthetic entries in 0.81s; RSS 135 MB (+130 MB)
+Index file 43.8 MB; save 0.08s; load 1.53s
+query	results	p50 ms	p95 ms	max ms
+r	555416	3.9	5.0	5.1
+report	65109	6.1	8.6	10.2
+invoice 12	3177	6.9	8.6	13.8
+café	65613	6.2	8.3	8.4
+*.pdf	63152	11.8	12.6	13.6
+ext:jpg;png size:>10mb	106840	13.4	14.7	14.9
+dm:thisyear photo	10615	3.3	3.8	5.7
+report | invoice !draft	124106	20.2	22.7	23.0
+src/test	0	35.7	37.2	44.4
+wfn:readme_notes_5.md	0	0.8	1.0	1.0
+regex:^img_.*\d{4}\.heic$	2138	232.1	252.3	262.8
+zzzz-nomatch	0	4.5	5.7	5.7
+sort 1000000 results by size: 214 ms
+sort 1000000 results by modified: 201 ms
+Final RSS 250 MB

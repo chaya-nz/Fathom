@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleName</key><string>Fathom</string>
+  <key>CFBundleDisplayName</key><string>Fathom</string>
+  <key>CFBundleIdentifier</key><string>dev.fathom.Fathom</string>
+  <key>CFBundleExecutable</key><string>Fathom</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>0.1.0</string>
+  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
+  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSPrincipalClass</key><string>NSApplication</string>
+  <key>NSDesktopFolderUsageDescription</key><string>Fathom indexes file names in folders you choose so you can search them instantly.</string>
+  <key>NSDocumentsFolderUsageDescription</key><string>Fathom indexes file names in folders you choose so you can search them instantly.</string>
+  <key>NSDownloadsFolderUsageDescription</key><string>Fathom indexes file names in folders you choose so you can search them instantly.</string>
+  <key>NSRemovableVolumesUsageDescription</key><string>Fathom indexes file names on volumes you add.</string>
+  <key>NSNetworkVolumesUsageDescription</key><string>Fathom indexes file names on network volumes you add.</string>
+</dict></plist>
