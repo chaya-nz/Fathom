@@ -78,7 +78,11 @@ public enum FileOps {
         let dest = url.deletingLastPathComponent().appendingPathComponent(newName)
         if dest.path == url.path { return url }
         // Allow case-only renames on case-insensitive volumes.
-        let caseOnly = dest.path.lowercased() == url.path.lowercased()
+        // Case-only rename on a case-insensitive volume: both paths resolve to the
+        // same inode. On case-sensitive volumes they are different files, so
+        // RENAME_EXCL must still apply.
+        var a = stat(), b = stat()
+        let caseOnly = lstat(url.path, &a) == 0 && lstat(dest.path, &b) == 0 && a.st_dev == b.st_dev && a.st_ino == b.st_ino
         if !caseOnly && exists(dest) { throw FileOpError.exists(newName) }
         // renamex_np with RENAME_EXCL refuses to overwrite atomically.
         let r = renamex_np(url.path, dest.path, caseOnly ? 0 : UInt32(RENAME_EXCL))
