@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import FathomCore
+import Quartz
 
 /// Colours for the Explorer-style look, with light and dark variants.
 enum Theme {
@@ -30,18 +31,20 @@ struct BrowserWindow: View {
     @State private var dual = false
     @State private var activeRight = false
     @State private var showNav = true
+    @AppStorage("showPreview") private var showPreview = false
     @EnvironmentObject var services: AppServices
 
     var active: PaneModel { dual && activeRight ? right : left }
 
     var body: some View {
         VStack(spacing: 0) {
-            CommandBar(model: active, dual: $dual, showNav: $showNav)
+            CommandBar(model: active, dual: $dual, showNav: $showNav, showPreview: $showPreview)
             Rectangle().fill(Color(Theme.border)).frame(height: 1)
             HStack(spacing: 0) {
                 if showNav {
                     NavPane(model: active)
-                        .frame(width: 230)
+                        .frame(width: 210)
+                        .layoutPriority(2)
                     Rectangle().fill(Color(Theme.border)).frame(width: 1)
                 }
                 if dual {
@@ -53,13 +56,20 @@ struct BrowserWindow: View {
                     }
                 } else {
                     PaneView(model: left, isActive: true)
+                        .frame(minWidth: 440)
+                }
+                if showPreview {
+                    Rectangle().fill(Color(Theme.border)).frame(width: 1)
+                    PreviewPane(model: active)
+                        .frame(width: 280)
+                        .layoutPriority(1)
                 }
             }
         }
         .background(Color(Theme.content))
         .navigationTitle(title)
         .background(WindowTabbing())
-        .frame(minWidth: 820, minHeight: 460)
+        .frame(minWidth: showPreview ? 920 : 720, minHeight: 460)
         .onAppear { if left.mode == .search && left.query.isEmpty { left.browse(FileManager.default.homeDirectoryForCurrentUser) } }
     }
 
@@ -77,6 +87,7 @@ struct CommandBar: View {
     @ObservedObject var model: PaneModel
     @Binding var dual: Bool
     @Binding var showNav: Bool
+    @Binding var showPreview: Bool
     @EnvironmentObject var services: AppServices
     @Environment(\.undoManager) private var undo
 
@@ -118,12 +129,15 @@ struct CommandBar: View {
                 .menuStyle(.borderlessButton).fixedSize().padding(.horizontal, 6)
             Menu {
                 Toggle("Navigation pane", isOn: $showNav)
+                Toggle("Preview pane", isOn: $showPreview)
                 Toggle("Dual pane", isOn: $dual)
                 Divider()
                 Toggle("Hidden items", isOn: $services.showHidden)
             } label: { Label("View", systemImage: "rectangle.grid.1x2") }
                 .menuStyle(.borderlessButton).fixedSize().padding(.horizontal, 6)
             Spacer()
+            CommandButton(symbol: showPreview ? "sidebar.right" : "sidebar.squares.right", title: "Preview pane (⌥⌘P)") { showPreview.toggle() }
+                .keyboardShortcut("p", modifiers: [.command, .option])
             Menu {
                 Button("Select all") { NSApp.sendAction(#selector(NSTableView.selectAll(_:)), to: nil, from: nil) }
                 Button("Show in Finder") { model.reveal(sel.isEmpty ? (model.currentFolder.map { [RowInfo(path: $0.path, name: $0.lastPathComponent, parentPath: $0.deletingLastPathComponent().path, isDir: true, isPackage: false, size: 0, mtime: 0, exists: true)] } ?? []) : sel) }
@@ -217,6 +231,7 @@ struct AddressRow: View {
             .frame(height: 28)
             .background(RoundedRectangle(cornerRadius: 4).fill(Color(Theme.field)))
             .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color(editingPath ? Theme.accent : Theme.border), lineWidth: 1))
+            .frame(minWidth: 160)
             .layoutPriority(1)
 
             // Search box
@@ -252,7 +267,8 @@ struct AddressRow: View {
                     .popover(isPresented: $showHelp, arrowEdge: .bottom) { SyntaxHelp() }
             }
             .padding(.horizontal, 8)
-            .frame(width: 280, height: 28)
+            .frame(minWidth: 140, idealWidth: 260, maxWidth: 280)
+            .frame(height: 28)
             .background(RoundedRectangle(cornerRadius: 4).fill(Color(Theme.field)))
             .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color(searchFocused ? Theme.accent : Theme.border), lineWidth: 1))
         }
@@ -617,4 +633,57 @@ struct StatusBar: View {
         guard !files.isEmpty else { return "" }
         return "  \(bytes.string(fromByteCount: files.reduce(0) { $0 + $1.size }))"
     }
+}
+
+// MARK: - Preview pane
+
+/// Explorer-style preview pane: Quick Look preview of the single selected item.
+struct PreviewPane: View {
+    @ObservedObject var model: PaneModel
+    private let bytes = ByteCountFormatter()
+
+    var body: some View {
+        let sel = model.selection.filter(\.exists)
+        VStack(spacing: 0) {
+            if sel.count == 1, let r = sel.first, !(r.isDir && !r.isPackage) {
+                QuickLookView(url: r.url)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .accessibilityLabel("Preview of \(r.name)")
+                Rectangle().fill(Color(Theme.border)).frame(height: 1)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(r.name).font(.system(size: 12, weight: .semibold)).lineLimit(2).textSelection(.enabled)
+                    Text(TypeInfo.shared.kind(ext: r.ext, isDir: r.isDir, isPackage: r.isPackage)).foregroundStyle(.secondary)
+                    if !r.isPackage { Text(bytes.string(fromByteCount: r.size)).foregroundStyle(.secondary) }
+                    if r.mtime > 0 {
+                        Text("Modified " + Date(timeIntervalSince1970: TimeInterval(r.mtime)).formatted(date: .abbreviated, time: .shortened)).foregroundStyle(.secondary)
+                    }
+                }
+                .font(.system(size: 11))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(10)
+            } else {
+                Spacer()
+                Image(systemName: sel.isEmpty ? "eye" : sel.count > 1 ? "square.stack" : "folder")
+                    .font(.system(size: 28)).foregroundStyle(.tertiary)
+                Text(sel.isEmpty ? "Select a file to preview." : sel.count > 1 ? "\(sel.count) items selected" : "No preview for folders")
+                    .font(.system(size: 12)).foregroundStyle(.secondary).padding(.top, 6)
+                Spacer()
+            }
+        }
+        .background(Color(Theme.content))
+    }
+}
+
+struct QuickLookView: NSViewRepresentable {
+    let url: URL
+    func makeNSView(context: Context) -> QLPreviewView {
+        let v = QLPreviewView(frame: .zero, style: .compact)!
+        v.autostarts = true
+        v.shouldCloseWithWindow = false
+        return v
+    }
+    func updateNSView(_ v: QLPreviewView, context: Context) {
+        if (v.previewItem as? NSURL) as URL? != url { v.previewItem = url as NSURL }
+    }
+    static func dismantleNSView(_ v: QLPreviewView, coordinator: ()) { v.close() }
 }
