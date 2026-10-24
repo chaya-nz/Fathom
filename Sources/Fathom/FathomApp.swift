@@ -15,6 +15,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         MainActor.assumeIsolated { AppServices.shared.shutdown() }
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    /// Dock icon click: restore a minimised window, bring one forward, or open a new one.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        MainActor.assumeIsolated { WindowOpener.shared.showMainWindow() }
+        return false
+    }
+
+    /// Returning to the app (⌘Tab, clicking it in the app switcher) with every window
+    /// closed or minimised would otherwise show nothing.
+    func applicationDidBecomeActive(_ n: Notification) {
+        MainActor.assumeIsolated {
+            let o = WindowOpener.shared
+            if !o.browserWindows.contains(where: { $0.isVisible && !$0.isMiniaturized }) { o.showMainWindow() }
+        }
+    }
+}
+
+/// Opens and finds browser windows from AppKit code. `open` is captured from the
+/// SwiftUI environment of the first window/commands that appear.
+@MainActor
+final class WindowOpener {
+    static let shared = WindowOpener()
+    var open: ((String?) -> Void)?
+
+    var browserWindows: [NSWindow] {
+        NSApp.windows.filter { $0.tabbingIdentifier == "FathomBrowser" || $0.identifier?.rawValue.hasPrefix("browser") == true }
+    }
+
+    func showMainWindow() {
+        let wins = browserWindows
+        if let w = wins.first(where: { $0.isVisible && !$0.isMiniaturized }) {
+            w.makeKeyAndOrderFront(nil)
+        } else if let w = wins.first(where: \.isMiniaturized) {
+            w.deminiaturize(nil)
+            w.makeKeyAndOrderFront(nil)
+        } else {
+            open?(nil)
+        }
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    /// Opens a folder in a new tab of the key browser window.
+    func openTab(_ path: String) { open?(path) }
+
+    func selectTab(_ n: Int) {
+        guard let w = NSApp.keyWindow, let tabs = w.tabbedWindows ?? [w] as [NSWindow]?, n < tabs.count else { return }
+        tabs[n].makeKeyAndOrderFront(nil)
+    }
 }
 
 struct PaneKey: FocusedValueKey { typealias Value = PaneModel }
@@ -28,8 +76,10 @@ struct FathomApp: App {
     @StateObject private var services = AppServices.shared
 
     var body: some Scene {
-        WindowGroup("Fathom", id: "browser") {
-            BrowserWindow().environmentObject(services)
+        // Each tab is a window holding the folder it shows, so tabs restore to
+        // their folders on relaunch.
+        WindowGroup("Fathom", id: "browser", for: String.self) { $path in
+            BrowserWindow(path: $path).environmentObject(services)
         }
         .commands { FathomCommands() }
 
@@ -44,6 +94,9 @@ struct FathomCommands: Commands {
     var body: some Commands {
         CommandGroup(after: .newItem) {
             Button("New Tab") { openWindow(id: "browser") }.keyboardShortcut("t", modifiers: .command)
+            Button("New Tab at Current Folder") {
+                if let p = pane?.currentFolder?.path { openWindow(id: "browser", value: p) } else { openWindow(id: "browser") }
+            }.keyboardShortcut("t", modifiers: [.command, .shift])
             Button("New Folder") { pane?.newFolder(undo: NSApp.keyWindow?.undoManager) }
                 .keyboardShortcut("n", modifiers: [.command, .shift]).disabled(pane?.currentFolder == nil)
             Divider()
@@ -59,6 +112,15 @@ struct FathomCommands: Commands {
             Button("Desktop") { pane?.browse(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Desktop")) }.keyboardShortcut("d", modifiers: [.command, .option])
             Button("Downloads") { pane?.browse(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads")) }.keyboardShortcut("l", modifiers: [.command, .option])
             Button("Applications") { pane?.browse(URL(fileURLWithPath: "/Applications")) }.keyboardShortcut("a", modifiers: [.command, .shift])
+        }
+        CommandGroup(before: .windowList) {
+            Button("Show Fathom Window") { WindowOpener.shared.showMainWindow() }.keyboardShortcut("0", modifiers: .command)
+            Divider()
+            ForEach(1..<10) { n in
+                Button("Show Tab \(n)") { WindowOpener.shared.selectTab(n - 1) }
+                    .keyboardShortcut(KeyEquivalent(Character("\(n)")), modifiers: .command)
+            }
+            Divider()
         }
         CommandMenu("Index") {
             Button("Rescan All Locations") { AppServices.shared.service.rescanAll() }

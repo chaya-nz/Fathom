@@ -26,6 +26,9 @@ enum Theme {
 // MARK: - Window
 
 struct BrowserWindow: View {
+    /// Folder shown by this tab; persisted by SwiftUI for window restoration.
+    @Binding var path: String?
+    @Environment(\.openWindow) private var openWindow
     @StateObject private var left = PaneModel()
     @StateObject private var right = PaneModel()
     @State private var dual = false
@@ -70,7 +73,20 @@ struct BrowserWindow: View {
         .navigationTitle(title)
         .background(WindowTabbing())
         .frame(minWidth: showPreview ? 920 : 720, minHeight: 460)
-        .onAppear { if left.mode == .search && left.query.isEmpty { left.browse(FileManager.default.homeDirectoryForCurrentUser) } }
+        .onAppear {
+            WindowOpener.shared.open = { p in
+                if let p { openWindow(id: "browser", value: p) } else { openWindow(id: "browser") }
+            }
+            if left.mode == .search && left.query.isEmpty {
+                var isDir: ObjCBool = false
+                if let p = path, FileManager.default.fileExists(atPath: p, isDirectory: &isDir), isDir.boolValue {
+                    left.browse(URL(fileURLWithPath: p))
+                } else {
+                    left.browse(FileManager.default.homeDirectoryForCurrentUser)
+                }
+            }
+        }
+        .onChange(of: left.currentFolder) { _, u in if let u { path = u.path } }
     }
 
     var title: String {
@@ -363,6 +379,8 @@ struct FolderMenu: View {
     let url: URL
     @EnvironmentObject var services: AppServices
     var body: some View {
+        Button("Open in New Tab") { WindowOpener.shared.openTab(url.path) }
+        Divider()
         Button("Copy Path") { copy(url.path) }
         Button("Copy Path as ~/…") { copy((url.path as NSString).abbreviatingWithTildeInPath) }
         Divider()

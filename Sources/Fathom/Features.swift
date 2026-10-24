@@ -465,6 +465,7 @@ struct IconGrid: View {
         Button("Open") { model.open(targets) }
         Button("Reveal in Finder") { model.reveal(targets) }
         if targets.count == 1, r.isDir && !r.isPackage {
+            Button("Open in New Tab") { WindowOpener.shared.openTab(r.path) }
             if services.isPinned(r.url) { Button("Unpin from Quick access") { services.unpin(r.url.standardizedFileURL.path) } }
             else { Button("Pin to Quick access") { services.pin(r.url) } }
         }

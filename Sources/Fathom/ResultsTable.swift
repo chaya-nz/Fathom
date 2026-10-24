@@ -291,6 +291,7 @@ struct ResultsTable: NSViewRepresentable {
                 add("Quick Look", #selector(menuQuickLook), key: " ")
                 add("Reveal in Finder", #selector(menuReveal))
                 if targets.count == 1, let f = targets.first, f.isDir && !f.isPackage {
+                    add("Open in New Tab", #selector(menuNewTab))
                     let pinned = AppServices.shared.isPinned(f.url)
                     add(pinned ? "Unpin from Quick access" : "Pin to Quick access", #selector(menuPin))
                 }
@@ -326,6 +327,9 @@ struct ResultsTable: NSViewRepresentable {
             guard let r = targetRows().first else { return }
             model.pendingSelect = [r.path]
             model.browse(URL(fileURLWithPath: r.parentPath))
+        }
+        @objc func menuNewTab() {
+            if let r = targetRows().first { WindowOpener.shared.openTab(r.path) }
         }
         @objc func menuPin() {
             guard let r = targetRows().first else { return }
