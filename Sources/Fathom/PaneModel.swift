@@ -72,7 +72,7 @@ final class PaneModel: ObservableObject, Identifiable {
     @Published var scope: URL?
     /// Items cut with ⌘X; the next paste moves them instead of copying.
     var cutURLs: [URL] = []
-    @Published var query = "" { didSet { if query != oldValue { runSearch() } } }
+    @Published var query = "" { didSet { if query != oldValue { resetScroll = true; runSearch() } } }
     @Published private(set) var rows: RowSource = ListRows([])
     @Published private(set) var reloadToken = 0
     @Published var queryError: String?
@@ -118,12 +118,13 @@ final class PaneModel: ObservableObject, Identifiable {
     func setMode(_ m: PaneMode, record: Bool = true) {
         guard m != mode else { return }
         if record { back.append(mode); forward.removeAll() }
+        resetScroll = true
         mode = m
         refresh()
         focusTableToken += 1
     }
-    func goBack() { guard let m = back.popLast() else { return }; forward.append(mode); mode = m; refresh() }
-    func goForward() { guard let m = forward.popLast() else { return }; back.append(mode); mode = m; refresh() }
+    func goBack() { guard let m = back.popLast() else { return }; forward.append(mode); resetScroll = true; mode = m; refresh() }
+    func goForward() { guard let m = forward.popLast() else { return }; back.append(mode); resetScroll = true; mode = m; refresh() }
     func goUp() {
         guard let u = currentFolder, u.path != "/" else { return }
         pendingSelect = [u.path]
@@ -139,6 +140,9 @@ final class PaneModel: ObservableObject, Identifiable {
 
     /// Paths the table should select after the next reload.
     var pendingSelect: [String] = []
+    /// Set when the list changes by user action (new folder, query or sort), so the
+    /// next reload returns to the top. Live refreshes leave it false.
+    var resetScroll = true
 
     func refresh() {
         switch mode {
@@ -262,6 +266,7 @@ final class PaneModel: ObservableObject, Identifiable {
 
     func setSort(_ c: SortColumn, ascending a: Bool) {
         sortColumn = c; ascending = a
+        resetScroll = true
         refresh()
     }
 

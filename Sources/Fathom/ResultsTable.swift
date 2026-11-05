@@ -158,7 +158,11 @@ struct ResultsTable: NSViewRepresentable {
 
         func reloadPreservingSelection() {
             guard let t = table else { return }
-            let selected = model.pendingSelect.isEmpty ? selectedRows().map(\.path) : model.pendingSelect
+            let explicit = !model.pendingSelect.isEmpty
+            let resetScroll = model.resetScroll
+            model.resetScroll = false
+            let origin = t.enclosingScrollView?.contentView.bounds.origin
+            let selected = explicit ? model.pendingSelect : selectedRows().map(\.path)
             let wasFocused = t.window?.firstResponder === t
             let anchor = t.selectedRow >= 0 ? t.selectedRow : nil
             rows = model.rows
@@ -170,7 +174,17 @@ struct ResultsTable: NSViewRepresentable {
             }
             if set.isEmpty, wasFocused, let a = anchor, rows.count > 0 { set.insert(min(a, rows.count - 1)) }
             t.selectRowIndexes(set, byExtendingSelection: false)
-            if let f = set.first { t.scrollRowToVisible(f) } else if rows.count > 0 && anchor == nil { t.scrollRowToVisible(0) }
+            // Only move the view for navigation. Live index refreshes happen several times
+            // a second and must leave the user's scroll position alone.
+            if explicit, let f = set.first {
+                t.scrollRowToVisible(f)
+            } else if resetScroll {
+                if rows.count > 0 { t.scrollRowToVisible(set.first ?? 0) }
+            } else if let origin, let clip = t.enclosingScrollView?.contentView {
+                let maxY = max(0, t.frame.height - clip.bounds.height)
+                clip.scroll(to: NSPoint(x: origin.x, y: min(origin.y, maxY)))
+                t.enclosingScrollView?.reflectScrolledClipView(clip)
+            }
             selectionChanged()
         }
 
