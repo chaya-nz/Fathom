@@ -184,7 +184,7 @@ struct SettingsView: View {
                 }
                 Section("Results") {
                     Toggle("Show hidden files", isOn: $services.showHidden)
-                    Toggle("Index inside packages (.app, libraries) — takes effect after Rescan", isOn: $services.descendIntoPackages)
+                    Toggle("Index inside packages (.app, libraries) — rescans when changed", isOn: $services.descendIntoPackages)
                 }
                 Section("Quick Search Window") {
                     Picker("Global shortcut", selection: $services.hotKey) {
@@ -211,7 +211,7 @@ struct SettingsView: View {
 final class QuickPanelController {
     static let shared = QuickPanelController()
     private var panel: NSPanel?
-    private let model = PaneModel()
+    private let model = PaneModel(shown: false)
 
     func toggle() {
         if let p = panel, p.isVisible { p.orderOut(nil); return }
@@ -225,7 +225,10 @@ final class QuickPanelController {
             p.contentView = NSHostingView(rootView: PaneView(model: model, isActive: true, compact: true).environmentObject(AppServices.shared))
             p.center()
             panel = p
+            // Ignore live updates while the panel is closed (Esc, close button or toggle).
+            model.isShownCheck = { [weak p] in p?.isVisible == true }
         }
+        model.isShown = true
         NSApp.activate(ignoringOtherApps: true)
         panel?.makeKeyAndOrderFront(nil)
         model.showSearch()

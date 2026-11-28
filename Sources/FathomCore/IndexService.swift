@@ -32,6 +32,13 @@ public final class IndexService: @unchecked Sendable {
 
     /// Called on an arbitrary queue whenever status or index contents change.
     public var onChange: (@Sendable () -> Void)?
+    /// Called when index contents change, with the directories that changed, or
+    /// nil when the change can't be narrowed down (scans, rescans, dropped events).
+    public var onPathsChanged: (@Sendable ([String]?) -> Void)?
+    /// Cancelled by `stop()` so quitting doesn't wait for a long scan to finish.
+    private let shutdown = CancelToken()
+    /// Set when a scan or rescan stopped early because of `stop()`.
+    private var interrupted = false
 
     public var status: IndexStatus {
         statusLock.lock(); defer { statusLock.unlock() }
@@ -103,21 +110,23 @@ public final class IndexService: @unchecked Sendable {
 
             for r in want where !have.contains(r) {
                 setPhase("Indexing \(r)…", busy: true)
-                indexer.addRootAndScan(r)
-                refreshRoots(); onChange?()
+                indexer.addRootAndScan(r, cancel: shutdown)
+                refreshRoots(); onChange?(); onPathsChanged?(nil)
             }
             if !historyOK && !have.isEmpty {
                 // App downtime with no usable event history: verify everything.
                 for r in have where want.contains(r) {
                     setPhase("Verifying \(r)…", busy: true)
-                    indexer.reconcile(path: r, recursive: true)
+                    indexer.reconcile(path: r, recursive: true, cancel: shutdown)
                 }
             } else if historyOK {
                 setPhase("Catching up on changes…", busy: true)  // replayed events follow on this queue
             }
+            if shutdown.isCancelled { interrupted = true; return }   // saveSync() handles the partial scan
             rebuildSortNow()
             loadedHistoryUsable = true
             setPhase("Up to date", busy: false)
+            onPathsChanged?(nil)
             scheduleSaveTimer()
             save()
         }
@@ -137,11 +146,13 @@ public final class IndexService: @unchecked Sendable {
         work.async { [self] in
             for r in index.rootPaths() {
                 setPhase("Rescanning \(r)…", busy: true)
-                indexer.reconcile(path: r, recursive: true)
+                indexer.reconcile(path: r, recursive: true, cancel: shutdown)
             }
+            if shutdown.isCancelled { interrupted = true; return }
             refreshRoots()
             rebuildSortNow()
             setPhase("Up to date", busy: false)
+            onPathsChanged?(nil)
         }
     }
 
@@ -151,24 +162,35 @@ public final class IndexService: @unchecked Sendable {
             let before = Set(status.offlineRoots)
             refreshRoots()
             let back = before.subtracting(status.offlineRoots)
-            for r in back { setPhase("Reconnecting \(r)…", busy: true); indexer.reconcile(path: r, recursive: true) }
-            if !back.isEmpty { watcher.start(paths: index.rootPaths(), since: index.lastEventId) }
+            for r in back { setPhase("Reconnecting \(r)…", busy: true); indexer.reconcile(path: r, recursive: true, cancel: shutdown) }
+            if shutdown.isCancelled { interrupted = interrupted || !back.isEmpty; return }
+            if !back.isEmpty { watcher.start(paths: index.rootPaths(), since: index.lastEventId); onPathsChanged?(nil) }
             setPhase("Up to date", busy: false)
         }
     }
 
     private func apply(_ batch: FSChangeBatch) {
+        if shutdown.isCancelled { return }
         if batch.fullRescan {
-            for r in index.rootPaths() { indexer.reconcile(path: r, recursive: true) }
+            for r in index.rootPaths() { indexer.reconcile(path: r, recursive: true, cancel: shutdown) }
         } else {
-            for p in batch.subtrees { indexer.reconcile(path: p, recursive: true) }
-            for p in batch.directories where !batch.subtrees.contains(p) { indexer.reconcile(path: p, recursive: false) }
+            for p in batch.subtrees { indexer.reconcile(path: p, recursive: true, cancel: shutdown) }
+            for p in batch.directories where !batch.subtrees.contains(p) { indexer.reconcile(path: p, recursive: false, cancel: shutdown) }
         }
+        // An interrupted batch must replay on next launch, so don't record its event id.
+        if shutdown.isCancelled { return }
         if batch.lastEventId > 0 { index.write { index.lastEventId = max(index.lastEventId, batch.lastEventId) } }
         if batch.subtrees.contains(where: { r in index.rootPaths().contains(r) }) { refreshRoots() }
         if status.phase.hasPrefix("Catching up") { setPhase("Up to date", busy: false) }
         scheduleSortRebuild()
         onChange?()
+        onPathsChanged?(batch.fullRescan ? nil : Array(batch.subtrees.union(batch.directories)))
+    }
+
+    /// Changes whether package contents are indexed and rescans so it takes effect now.
+    public func setDescendIntoPackages(_ on: Bool) {
+        work.async { [self] in indexer.options.descendIntoPackages = on }
+        rescanAll()
     }
 
     /// Blocks until all queued index work has run. For tests and quitting.
@@ -189,7 +211,9 @@ public final class IndexService: @unchecked Sendable {
     private func scheduleSaveTimer() {
         guard saveTimer == nil else { return }
         let t = DispatchSource.makeTimerSource(queue: work)
-        t.schedule(deadline: .now() + 120, repeating: 120)
+        // Infrequent: the full index is rewritten each time, and FSEvents replay
+        // (from the saved event id) covers anything newer after a crash.
+        t.schedule(deadline: .now() + 1800, repeating: 1800)
         t.setEventHandler { [weak self] in
             guard let self, self.index.generation != self.savedGeneration else { return }
             self.save()
@@ -210,7 +234,16 @@ public final class IndexService: @unchecked Sendable {
         }
     }
 
-    public func saveSync() { work.sync { save() } }
+    /// Saves after queued work has run. After `stop()` that work returns promptly.
+    public func saveSync() {
+        work.sync {
+            // A scan cut short by quitting leaves parts of the index unverified;
+            // dropping the event id makes the next launch verify every root.
+            if interrupted { index.write { index.lastEventId = 0 } }
+            save()
+        }
+    }
 
-    public func stop() { watcher.stop() }
+    /// Stops watching and cancels in-progress scans so quitting is fast.
+    public func stop() { watcher.stop(); shutdown.cancel() }
 }

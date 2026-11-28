@@ -5,7 +5,10 @@ import XCTest
 final class Fixture {
     let root: URL
     init() throws {
-        root = FileManager.default.temporaryDirectory.appendingPathComponent("fathom-test-\(UUID().uuidString)").resolvingSymlinksInPath()
+        // Honour TMPDIR when set (sandboxed runs can't write the default temp folder).
+        let base = ProcessInfo.processInfo.environment["TMPDIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+            ?? FileManager.default.temporaryDirectory
+        root = base.appendingPathComponent("fathom-test-\(UUID().uuidString)").resolvingSymlinksInPath()
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     }
     @discardableResult func file(_ rel: String, bytes: Int = 0) throws -> URL {
@@ -345,6 +348,24 @@ final class FileOpsTests: XCTestCase {
         XCTAssertEqual(stop.items.last?.status, .notAttempted)
     }
 
+    func testMoveIntoSameFolderIsNoOp() throws {
+        let fx = try Fixture()
+        let f = try fx.file("d/f.txt")
+        let r = FileOps.transfer([f], to: fx.root.appendingPathComponent("d"), mode: .move, conflict: .keepBoth)
+        XCTAssertTrue(r.isCompleteSuccess)
+        XCTAssertTrue(FileOps.exists(f))
+    }
+
+    func testCopyNeverReplacesItemThatAppearsAtDestination() throws {
+        let fx = try Fixture()
+        let src = try fx.file("src/f.txt", bytes: 3)
+        let theirs = try fx.file("dst/f.txt", bytes: 9)
+        XCTAssertThrowsError(try FileOps.copyExclusive(src, to: theirs))
+        XCTAssertEqual(try Data(contentsOf: theirs).count, 9)
+        let leftovers = try FileManager.default.contentsOfDirectory(atPath: theirs.deletingLastPathComponent().path)
+        XCTAssertEqual(leftovers, ["f.txt"])
+    }
+
     func testMoveIntoItselfRefused() throws {
         let fx = try Fixture()
         let d = try fx.dir("d"); let inner = try fx.dir("d/inner")
@@ -385,6 +406,11 @@ final class FileOpsTests: XCTestCase {
         let rep = FileOps.applyRename(plan)
         XCTAssertTrue(rep.isCompleteSuccess)
         XCTAssertEqual(try String(contentsOf: fx.root.appendingPathComponent("a.txt")), "")
+
+        // a→b while b stays unchanged in the same selection must be flagged, not fail on apply.
+        let c = try fx.file("ca.txt"), cb = try fx.file("cb.txt")
+        var r2 = FileOps.RenameRule(); r2.find = "ca"; r2.replace = "cb"
+        XCTAssertNotNil(FileOps.planRename([c, cb], rule: r2)[0].problem)
 
         var num = FileOps.RenameRule(); num.numbering = true; num.prefix = "img"; num.find = "a"; num.replace = ""
         let p2 = FileOps.planRename([fx.root.appendingPathComponent("a.txt")], rule: num)

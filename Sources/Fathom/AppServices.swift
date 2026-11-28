@@ -22,7 +22,15 @@ final class AppServices: ObservableObject {
     @Published var history: [String]
     @Published var saved: [SavedSearch]
     @Published var showHidden: Bool { didSet { defaults.set(showHidden, forKey: "showHidden"); NotificationCenter.default.post(name: Self.indexChanged, object: nil) } }
-    @Published var descendIntoPackages: Bool { didSet { defaults.set(descendIntoPackages, forKey: "descendIntoPackages") } }
+    @Published var descendIntoPackages: Bool {
+        didSet {
+            defaults.set(descendIntoPackages, forKey: "descendIntoPackages")
+            service.setDescendIntoPackages(descendIntoPackages)
+        }
+    }
+    /// Items cut with ⌘X, shared by every pane, tab and the quick panel. Tied to the
+    /// pasteboard's change count so a later copy anywhere else cancels the cut.
+    var cut: (urls: [URL], changeCount: Int)?
     /// Quick access pins (folder paths), in display order.
     @Published var pins: [String] { didSet { defaults.set(pins, forKey: "pins") } }
     @Published var appearance: AppearanceChoice { didSet { defaults.set(appearance.rawValue, forKey: "appearance"); appearance.apply() } }
@@ -30,6 +38,8 @@ final class AppServices: ObservableObject {
 
     private let defaults = UserDefaults.standard
     private var notifyScheduled = false
+    /// Directories changed since the last notification; nil means "anything may have changed".
+    private var pendingPaths: Set<String>? = []
     private var timer: Timer?
 
     private init() {
@@ -45,7 +55,8 @@ final class AppServices: ObservableObject {
             .filter { FileManager.default.fileExists(atPath: $0) }
         appearance = AppearanceChoice(rawValue: d.string(forKey: "appearance") ?? "") ?? .system
         service = IndexService(storeURL: IndexService.defaultStoreURL, options: IndexerOptions(descendIntoPackages: d.bool(forKey: "descendIntoPackages")))
-        service.onChange = { [weak self] in DispatchQueue.main.async { self?.indexDidChange() } }
+        service.onChange = { [weak self] in DispatchQueue.main.async { self?.status = self?.service.status ?? IndexStatus() } }
+        service.onPathsChanged = { [weak self] paths in DispatchQueue.main.async { self?.indexDidChange(paths) } }
         service.start(roots: roots)
         status = service.status
         appearance.apply()
@@ -61,14 +72,19 @@ final class AppServices: ObservableObject {
         }
     }
 
-    /// Coalesces change notifications so result lists refresh at most ~3×/s.
-    private func indexDidChange() {
+    /// Coalesces change notifications so result lists refresh at most ~3×/s. The
+    /// notification's "paths" lists the changed directories (absent = unknown).
+    private func indexDidChange(_ paths: [String]?) {
         status = service.status
+        if let paths { pendingPaths?.formUnion(paths) } else { pendingPaths = nil }
         guard !notifyScheduled else { return }
         notifyScheduled = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
-            self?.notifyScheduled = false
-            NotificationCenter.default.post(name: Self.indexChanged, object: nil)
+            guard let self else { return }
+            self.notifyScheduled = false
+            let info: [String: Any]? = self.pendingPaths.map { ["paths": Array($0)] }
+            self.pendingPaths = []
+            NotificationCenter.default.post(name: Self.indexChanged, object: nil, userInfo: info)
         }
     }
 

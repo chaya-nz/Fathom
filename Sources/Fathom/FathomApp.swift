@@ -65,6 +65,13 @@ final class WindowOpener {
     }
 }
 
+/// Window value for a browser tab. The id keeps every tab distinct: SwiftUI brings an
+/// existing window forward instead of opening a new one when the value matches.
+struct TabValue: Codable, Hashable {
+    var id = UUID()
+    var path: String?
+}
+
 struct PaneKey: FocusedValueKey { typealias Value = PaneModel }
 extension FocusedValues {
     var pane: PaneModel? { get { self[PaneKey.self] } set { self[PaneKey.self] = newValue } }
@@ -78,8 +85,8 @@ struct FathomApp: App {
     var body: some Scene {
         // Each tab is a window holding the folder it shows, so tabs restore to
         // their folders on relaunch.
-        WindowGroup("Fathom", id: "browser", for: String.self) { $path in
-            BrowserWindow(path: $path).environmentObject(services)
+        WindowGroup("Fathom", id: "browser", for: TabValue.self) { $tab in
+            BrowserWindow(tab: $tab).environmentObject(services)
         }
         .commands { FathomCommands() }
 
@@ -95,7 +102,7 @@ struct FathomCommands: Commands {
         CommandGroup(after: .newItem) {
             Button("New Tab") { openWindow(id: "browser") }.keyboardShortcut("t", modifiers: .command)
             Button("New Tab at Current Folder") {
-                if let p = pane?.currentFolder?.path { openWindow(id: "browser", value: p) } else { openWindow(id: "browser") }
+                openWindow(id: "browser", value: TabValue(path: pane?.currentFolder?.path))
             }.keyboardShortcut("t", modifiers: [.command, .shift])
             Button("New Folder") { pane?.newFolder(undo: NSApp.keyWindow?.undoManager) }
                 .keyboardShortcut("n", modifiers: [.command, .shift]).disabled(pane?.currentFolder == nil)

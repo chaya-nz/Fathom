@@ -70,8 +70,15 @@ final class PaneModel: ObservableObject, Identifiable {
     @Published var mode: PaneMode = .search
     /// When searching from a folder (Explorer-style search box), results are limited to it.
     @Published var scope: URL?
-    /// Items cut with ⌘X; the next paste moves them instead of copying.
-    var cutURLs: [URL] = []
+    /// False while the pane isn't on screen (hidden dual pane, closed quick panel);
+    /// live index updates are then ignored and the pane refreshes when shown.
+    var isShown = true
+    var isShownCheck: (() -> Bool)?
+    private var onScreen: Bool { isShown && (isShownCheck?() ?? true) }
+    /// Last directory listing, reused when stats are recomputed without re-listing.
+    private var listedItems: [RowInfo] = []
+    private var lastStats = Date.distantPast
+    private var statsTimerPending = false
     @Published var query = "" { didSet { if query != oldValue { resetScroll = true; runSearch() } } }
     @Published private(set) var rows: RowSource = ListRows([])
     @Published private(set) var reloadToken = 0
@@ -102,11 +109,43 @@ final class PaneModel: ObservableObject, Identifiable {
     private let queue = DispatchQueue(label: "fathom.search", qos: .userInitiated, attributes: .concurrent)
     private var observer: NSObjectProtocol?
 
-    init() {
-        observer = NotificationCenter.default.addObserver(forName: AppServices.indexChanged, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refresh() }
+    init(shown: Bool = true) {
+        isShown = shown
+        observer = NotificationCenter.default.addObserver(forName: AppServices.indexChanged, object: nil, queue: .main) { [weak self] note in
+            let paths = note.userInfo?["paths"] as? [String]
+            MainActor.assumeIsolated { self?.indexChanged(paths) }
         }
-        runSearch()
+        if shown { runSearch() }
+    }
+
+    /// Live update. Search results can change anywhere, so they re-run; a browsed folder
+    /// is re-listed only when its own contents changed, and its recursive stats are
+    /// recomputed at most every 30 s when something inside it changed.
+    private func indexChanged(_ paths: [String]?) {
+        guard onScreen else { return }
+        switch mode {
+        case .search:
+            runSearch()
+        case .browse(let u):
+            let base = Indexer.normalize(u.path)
+            let prefix = base == "/" ? "/" : base + "/"
+            let direct = paths?.contains { $0 == base } ?? true
+            let inside = paths?.contains { $0 == base || $0.hasPrefix(prefix) } ?? true
+            if direct { list(u, stats: false) }
+            if inside { scheduleStats(u) }
+        }
+    }
+
+    private func scheduleStats(_ url: URL) {
+        let wait = 30 - Date().timeIntervalSince(lastStats)
+        if wait <= 0 { computeStats(url, listedItems); return }
+        guard !statsTimerPending else { return }
+        statsTimerPending = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+            guard let self else { return }
+            self.statsTimerPending = false
+            if self.onScreen, self.currentFolder == url { self.computeStats(url, self.listedItems) }
+        }
     }
 
     var canGoBack: Bool { !back.isEmpty }
@@ -196,7 +235,7 @@ final class PaneModel: ObservableObject, Identifiable {
 
     // MARK: Browse
 
-    func list(_ url: URL) {
+    func list(_ url: URL, stats: Bool = true) {
         let keys: [URLResourceKey] = [.isDirectoryKey, .isPackageKey, .fileSizeKey, .contentModificationDateKey, .isHiddenKey, .isSymbolicLinkKey]
         let opts: FileManager.DirectoryEnumerationOptions = services.showHidden ? [] : [.skipsHiddenFiles]
         let (col, asc) = (sortColumn, ascending)
@@ -231,12 +270,14 @@ final class PaneModel: ObservableObject, Identifiable {
                 self.warnings = []
                 self.info = err == nil ? "\(items.count.formatted()) item\(items.count == 1 ? "" : "s")" : ""
                 self.reloadToken += 1
-                if err == nil { self.computeStats(url, items) } else { self.stats = nil }
+                self.listedItems = items
+                if err != nil { self.stats = nil } else if stats { self.computeStats(url, items) }
             }
         }
     }
 
     func computeStats(_ url: URL, _ items: [RowInfo]) {
+        lastStats = Date()
         statsGen += 1
         let gen = statsGen
         statsLoading = true
@@ -293,11 +334,11 @@ final class PaneModel: ObservableObject, Identifiable {
 
     func cutFiles(_ rows: [RowInfo]) {
         copyFiles(rows)
-        cutURLs = rows.map(\.url)
+        services.cut = (rows.map(\.url), NSPasteboard.general.changeCount)
     }
 
     func copyFiles(_ rows: [RowInfo]) {
-        cutURLs = []
+        services.cut = nil
         let pb = NSPasteboard.general; pb.clearContents()
         pb.writeObjects(rows.map { $0.url as NSURL })
     }
@@ -306,8 +347,9 @@ final class PaneModel: ObservableObject, Identifiable {
         guard let dir = currentFolder else { NSSound.beep(); return }
         let urls = NSPasteboard.general.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
         guard !urls.isEmpty else { return }
-        let isCut = !cutURLs.isEmpty && Set(cutURLs) == Set(urls)
-        cutURLs = []
+        let pb = NSPasteboard.general
+        let isCut = services.cut.map { $0.changeCount == pb.changeCount && Set($0.urls) == Set(urls) } ?? false
+        if isCut { services.cut = nil }
         transfer(urls, to: dir, mode: isCut ? .move : .copy, undo: undo)
     }
 

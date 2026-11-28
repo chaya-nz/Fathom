@@ -184,7 +184,8 @@ public enum FileOps {
                 rep.items.append(.init(source: src, destination: nil, status: .failed(FileOpError.intoItself(src.lastPathComponent).localizedDescription))); continue
             }
             if mode == .move && src.deletingLastPathComponent().standardizedFileURL.path == destDir.standardizedFileURL.path {
-                rep.items.append(.init(source: src, destination: src, status: .skipped)); continue
+                // Already where it was asked to go: nothing to do, and nothing to warn about.
+                rep.items.append(.init(source: src, destination: src, status: .done)); continue
             }
             var dest = destDir.appendingPathComponent(src.lastPathComponent)
             if exists(dest) {
@@ -200,14 +201,14 @@ public enum FileOps {
             }
             do {
                 if mode == .copy {
-                    try fm.copyItem(at: src, to: dest)
+                    try copyExclusive(src, to: dest)
                 } else if volumeId(src) == destVol && destVol != nil {
                     // Same volume: atomic rename that refuses to overwrite.
                     if renamex_np(src.path, dest.path, UInt32(RENAME_EXCL)) != 0 {
                         throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [NSLocalizedDescriptionKey: String(cString: strerror(errno))])
                     }
                 } else {
-                    try fm.copyItem(at: src, to: dest)
+                    try copyExclusive(src, to: dest)
                     do { try fm.removeItem(at: src) }
                     catch {
                         rep.items.append(.init(source: src, destination: dest, status: .failed("Copied, but the original couldn't be removed: \(error.localizedDescription)")))
@@ -216,13 +217,32 @@ public enum FileOps {
                 }
                 rep.items.append(.init(source: src, destination: dest, status: .done))
             } catch {
-                // A failed copy may leave a partial destination we created; remove only that.
-                if mode == .copy || volumeId(src) != destVol, exists(dest), exists(src) { try? fm.removeItem(at: dest) }
+                // copyExclusive cleans up its own temporary copy; `dest` is never removed here
+                // because it may belong to someone else.
                 rep.items.append(.init(source: src, destination: dest, status: .failed(error.localizedDescription)))
             }
         }
         progress?(sources.count, sources.count)
         return rep
+    }
+
+    /// Copies to a private temporary name in the destination folder, then renames it
+    /// into place refusing to overwrite. On any failure only the temporary is removed,
+    /// so an item that appears at `dest` meanwhile is never touched.
+    static func copyExclusive(_ src: URL, to dest: URL) throws {
+        let tmp = dest.deletingLastPathComponent().appendingPathComponent(".fathom-copy-\(UUID().uuidString)")
+        do {
+            try fm.copyItem(at: src, to: tmp)
+        } catch {
+            if exists(tmp) { try? fm.removeItem(at: tmp) }
+            throw error
+        }
+        if renamex_np(tmp.path, dest.path, UInt32(RENAME_EXCL)) != 0 {
+            let code = errno
+            try? fm.removeItem(at: tmp)
+            if code == EEXIST { throw FileOpError.exists(dest.lastPathComponent) }
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(code), userInfo: [NSLocalizedDescriptionKey: String(cString: strerror(code))])
+        }
     }
 
     // MARK: Batch rename
@@ -262,19 +282,23 @@ public enum FileOps {
             }
             plan.append(.init(source: u, newName: ext.isEmpty ? base : base + "." + ext, problem: nil))
         }
-        // Validate: names, duplicates within the batch, collisions with items outside the batch.
-        let sourcePaths = Set(urls.map { $0.path.lowercased() })
+        // Validate: names, duplicates within the batch, collisions with existing items.
+        // Keys are lowercased so the check is safe on case-insensitive volumes, but the
+        // existence check uses the real path so it also works on case-sensitive ones.
+        var sourceIndex: [String: Int] = [:]
+        for (k, p) in plan.enumerated() { sourceIndex[p.source.path.lowercased()] = k }
         var seen: [String: Int] = [:]
         for i in plan.indices {
             let p = plan[i]
             if (try? validateName(p.newName)) == nil { plan[i].problem = "Invalid name"; continue }
-            let dest = p.source.deletingLastPathComponent().appendingPathComponent(p.newName).path.lowercased()
-            if let j = seen[dest] { plan[i].problem = "Duplicate of row \(j + 1)"; continue }
-            seen[dest] = i
-            if p.changes && exists(URL(fileURLWithPath: dest)) && !sourcePaths.contains(dest)
-                && dest != p.source.path.lowercased() {
-                plan[i].problem = "An item with this name already exists"
-            }
+            let destURL = p.source.deletingLastPathComponent().appendingPathComponent(p.newName)
+            let key = destURL.path.lowercased()
+            if let j = seen[key] { plan[i].problem = "Duplicate of row \(j + 1)"; continue }
+            seen[key] = i
+            guard p.changes, key != p.source.path.lowercased(), exists(destURL) else { continue }
+            // The name is free only if the item holding it is in this batch and is itself being renamed away.
+            if let j = sourceIndex[key], plan[j].changes { continue }
+            plan[i].problem = "An item with this name already exists"
         }
         return plan
     }

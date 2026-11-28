@@ -26,11 +26,12 @@ enum Theme {
 // MARK: - Window
 
 struct BrowserWindow: View {
-    /// Folder shown by this tab; persisted by SwiftUI for window restoration.
-    @Binding var path: String?
+    /// This tab's identity and folder; persisted by SwiftUI for window restoration.
+    @Binding var tab: TabValue?
     @Environment(\.openWindow) private var openWindow
     @StateObject private var left = PaneModel()
-    @StateObject private var right = PaneModel()
+    // Starts hidden: it only does work once dual pane is turned on.
+    @StateObject private var right = PaneModel(shown: false)
     @State private var dual = false
     @State private var activeRight = false
     @State private var showNav = true
@@ -74,19 +75,23 @@ struct BrowserWindow: View {
         .background(WindowTabbing())
         .frame(minWidth: showPreview ? 920 : 720, minHeight: 460)
         .onAppear {
-            WindowOpener.shared.open = { p in
-                if let p { openWindow(id: "browser", value: p) } else { openWindow(id: "browser") }
-            }
+            WindowOpener.shared.open = { p in openWindow(id: "browser", value: TabValue(path: p)) }
             if left.mode == .search && left.query.isEmpty {
                 var isDir: ObjCBool = false
-                if let p = path, FileManager.default.fileExists(atPath: p, isDirectory: &isDir), isDir.boolValue {
+                if let p = tab?.path, FileManager.default.fileExists(atPath: p, isDirectory: &isDir), isDir.boolValue {
                     left.browse(URL(fileURLWithPath: p))
                 } else {
                     left.browse(FileManager.default.homeDirectoryForCurrentUser)
                 }
             }
         }
-        .onChange(of: left.currentFolder) { _, u in if let u { path = u.path } }
+        .onChange(of: left.currentFolder) { _, u in
+            if let u { var t = tab ?? TabValue(); t.path = u.path; tab = t }
+        }
+        .onChange(of: dual) { _, on in
+            right.isShown = on
+            if on { right.refresh() }
+        }
     }
 
     var title: String {

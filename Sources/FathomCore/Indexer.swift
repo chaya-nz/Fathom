@@ -140,6 +140,10 @@ public final class Indexer: @unchecked Sendable {
                             // Preserve the unreadable bit until the directory is listed again.
                             if index.entryFlags(id).contains(.unreadable) { f.insert(.unreadable) }
                             index.update(id, size: e.size, mtime: e.mtime, flags: f)
+                            // Package contents indexed earlier go away when that option is off.
+                            if isPackage && !options.descendIntoPackages, let kids = index.children[id], !kids.isEmpty {
+                                for k in kids { index.remove(k) }
+                            }
                             if e.isDir && recurseAll && (!isPackage || options.descendIntoPackages) { visit.append((id, childPath)) }
                             continue
                         }
