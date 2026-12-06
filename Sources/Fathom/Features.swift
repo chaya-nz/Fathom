@@ -93,7 +93,10 @@ struct VolumeInfo: Equatable {
     static func of(_ url: URL) -> VolumeInfo? {
         let keys: Set<URLResourceKey> = [.volumeNameKey, .volumeTotalCapacityKey, .volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey]
         guard let v = try? url.resourceValues(forKeys: keys), let total = v.volumeTotalCapacity else { return nil }
-        let avail = v.volumeAvailableCapacityForImportantUsage ?? Int64(v.volumeAvailableCapacity ?? 0)
+        // "Important usage" includes purgeable space but is only reported for the startup
+        // disk; other drives return 0, so fall back to the plain available capacity.
+        let important = v.volumeAvailableCapacityForImportantUsage ?? 0
+        let avail = important > 0 ? important : Int64(v.volumeAvailableCapacity ?? 0)
         return VolumeInfo(name: v.volumeName ?? url.lastPathComponent, total: Int64(total), available: avail)
     }
 

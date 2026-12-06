@@ -84,13 +84,25 @@ public enum FileOps {
         var a = stat(), b = stat()
         let caseOnly = lstat(url.path, &a) == 0 && lstat(dest.path, &b) == 0 && a.st_dev == b.st_dev && a.st_ino == b.st_ino
         if !caseOnly && exists(dest) { throw FileOpError.exists(newName) }
-        // renamex_np with RENAME_EXCL refuses to overwrite atomically.
-        let r = renamex_np(url.path, dest.path, caseOnly ? 0 : UInt32(RENAME_EXCL))
-        if r != 0 {
-            if errno == EEXIST { throw FileOpError.exists(newName) }
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [NSLocalizedDescriptionKey: "Couldn't rename “\(url.lastPathComponent)”: \(String(cString: strerror(errno)))"])
+        let code = caseOnly ? (Darwin.rename(url.path, dest.path) == 0 ? 0 : errno) : renameNoReplace(url.path, dest.path)
+        if code != 0 {
+            if code == EEXIST { throw FileOpError.exists(newName) }
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(code), userInfo: [NSLocalizedDescriptionKey: "Couldn't rename “\(url.lastPathComponent)”: \(String(cString: strerror(code)))"])
         }
         return dest
+    }
+
+    /// Renames without replacing an existing item; returns 0 or an errno.
+    /// RENAME_EXCL makes this atomic on APFS. Other file systems (Mac OS Extended,
+    /// exFAT, FAT, SMB/NFS shares) reject the flag with ENOTSUP, so there we check
+    /// that the destination is free and then do a plain rename.
+    static func renameNoReplace(_ from: String, _ to: String) -> Int32 {
+        if renamex_np(from, to, UInt32(RENAME_EXCL)) == 0 { return 0 }
+        let code = errno
+        guard code == ENOTSUP || code == EINVAL else { return code }
+        var st = stat()
+        if lstat(to, &st) == 0 { return EEXIST }
+        return Darwin.rename(from, to) == 0 ? 0 : errno
     }
 
     public static func newFolder(in dir: URL, name: String = "untitled folder") throws -> URL {
@@ -204,8 +216,9 @@ public enum FileOps {
                     try copyExclusive(src, to: dest)
                 } else if volumeId(src) == destVol && destVol != nil {
                     // Same volume: atomic rename that refuses to overwrite.
-                    if renamex_np(src.path, dest.path, UInt32(RENAME_EXCL)) != 0 {
-                        throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [NSLocalizedDescriptionKey: String(cString: strerror(errno))])
+                    let code = renameNoReplace(src.path, dest.path)
+                    if code != 0 {
+                        throw NSError(domain: NSPOSIXErrorDomain, code: Int(code), userInfo: [NSLocalizedDescriptionKey: String(cString: strerror(code))])
                     }
                 } else {
                     try copyExclusive(src, to: dest)
@@ -237,8 +250,8 @@ public enum FileOps {
             if exists(tmp) { try? fm.removeItem(at: tmp) }
             throw error
         }
-        if renamex_np(tmp.path, dest.path, UInt32(RENAME_EXCL)) != 0 {
-            let code = errno
+        let code = renameNoReplace(tmp.path, dest.path)
+        if code != 0 {
             try? fm.removeItem(at: tmp)
             if code == EEXIST { throw FileOpError.exists(dest.lastPathComponent) }
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(code), userInfo: [NSLocalizedDescriptionKey: String(cString: strerror(code))])
@@ -315,16 +328,18 @@ public enum FileOps {
         var temps: [(RenamePlanItem, URL)] = []
         for p in todo {
             let tmp = p.source.deletingLastPathComponent().appendingPathComponent(".fathom-rename-\(UUID().uuidString)")
-            if renamex_np(p.source.path, tmp.path, UInt32(RENAME_EXCL)) == 0 { temps.append((p, tmp)) }
-            else { rep.items.append(.init(source: p.source, destination: nil, status: .failed(String(cString: strerror(errno))))) }
+            let code = renameNoReplace(p.source.path, tmp.path)
+            if code == 0 { temps.append((p, tmp)) }
+            else { rep.items.append(.init(source: p.source, destination: nil, status: .failed(String(cString: strerror(code))))) }
         }
         for (p, tmp) in temps {
             let dest = p.source.deletingLastPathComponent().appendingPathComponent(p.newName)
-            if renamex_np(tmp.path, dest.path, UInt32(RENAME_EXCL)) == 0 {
+            let code = renameNoReplace(tmp.path, dest.path)
+            if code == 0 {
                 rep.items.append(.init(source: p.source, destination: dest, status: .done))
             } else {
-                let err = String(cString: strerror(errno))
-                _ = renamex_np(tmp.path, p.source.path, UInt32(RENAME_EXCL))   // put it back
+                let err = String(cString: strerror(code))
+                _ = renameNoReplace(tmp.path, p.source.path)   // put it back
                 rep.items.append(.init(source: p.source, destination: dest, status: .failed(err)))
             }
         }

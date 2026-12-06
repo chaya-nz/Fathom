@@ -312,6 +312,43 @@ final class IndexingTests: XCTestCase {
 }
 
 final class FileOpsTests: XCTestCase {
+    /// Non-APFS volumes reject RENAME_EXCL with ENOTSUP. Mount a small exFAT and a
+    /// Mac OS Extended disk image and check rename, batch rename and moves still work
+    /// and still never overwrite.
+    func testRenameOnNonAPFSVolumes() throws {
+        for fs in ["ExFAT", "HFS+"] {
+            let fx = try Fixture()
+            let img = fx.root.appendingPathComponent("v.dmg").path, mnt = fx.root.appendingPathComponent("mnt").path
+            try FileManager.default.createDirectory(atPath: mnt, withIntermediateDirectories: true)
+            guard run("/usr/bin/hdiutil", ["create", "-size", "8m", "-fs", fs, "-volname", "T", img, "-quiet"]),
+                  run("/usr/bin/hdiutil", ["attach", img, "-mountpoint", mnt, "-nobrowse", "-quiet"]) else {
+                throw XCTSkip("Couldn't create or mount a \(fs) disk image here")
+            }
+            defer { _ = run("/usr/bin/hdiutil", ["detach", mnt, "-force", "-quiet"]) }
+            let root = URL(fileURLWithPath: mnt)
+            let folder = try FileOps.newFolder(in: root)
+            let renamed = try FileOps.rename(folder, to: "Projects")
+            XCTAssertTrue(FileOps.exists(renamed), fs)
+            try Data("keep".utf8).write(to: root.appendingPathComponent("taken.txt"))
+            let other = try FileOps.newFile(in: root, name: "a.txt")
+            XCTAssertThrowsError(try FileOps.rename(other, to: "taken.txt"), fs)
+            XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("taken.txt")), "keep", fs)
+            let moved = FileOps.transfer([other], to: renamed, mode: .move, conflict: .keepBoth)
+            XCTAssertTrue(moved.isCompleteSuccess, "\(fs): \(moved.summary)")
+            let plan = FileOps.planRename([renamed.appendingPathComponent("a.txt")], rule: { var r = FileOps.RenameRule(); r.prefix = "x-"; return r }())
+            XCTAssertTrue(FileOps.applyRename(plan).isCompleteSuccess, fs)
+            XCTAssertTrue(FileOps.exists(renamed.appendingPathComponent("x-a.txt")), fs)
+        }
+    }
+
+    private func run(_ tool: String, _ args: [String]) -> Bool {
+        let p = Process(); p.executableURL = URL(fileURLWithPath: tool); p.arguments = args
+        p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
+        do { try p.run() } catch { return false }
+        p.waitUntilExit()
+        return p.terminationStatus == 0
+    }
+
     func testRenameNeverOverwrites() throws {
         let fx = try Fixture()
         let a = try fx.file("a.txt"), _ = try fx.file("b.txt")
