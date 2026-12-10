@@ -162,4 +162,6 @@ Regex queries miss the 100 ms target at 1M entries.
 - The `Kind` column uses Uniform Type descriptions based on the extension only; it doesn't inspect file contents.
 - The name sort is a byte-wise comparison of folded names, not Finder's locale-aware "natural" sort. Browse mode does use the natural sort.
 
-See `docs/REA-FINDINGS.md` for the reference investigation of Everything.
+## License
+
+MIT. See [LICENSE](LICENSE).

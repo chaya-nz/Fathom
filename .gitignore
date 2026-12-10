@@ -2,3 +2,4 @@
 /dist/
 *.xcodeproj
 .swiftpm/
+.DS_Store
