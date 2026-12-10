@@ -22,9 +22,11 @@ Requires macOS 14 Sonoma or later, on Apple silicon or Intel.
 
 ### "Fathom" Not Opened: the macOS security warning
 
-The first time you open Fathom, macOS says **"Fathom" Not Opened**, because Apple could not verify it is free of malware. This is expected. macOS shows it for any app downloaded from the internet that hasn't yet been signed and checked by Apple. It doesn't mean anything is wrong with Fathom, and all of its source code is in this repository for anyone to check.
+The first time you open Fathom 0.1.0, macOS may say **"Fathom" Not Opened** because this release isn't notarized by Apple. Only choose **Open Anyway** if you downloaded it from the [official Fathom GitHub releases page](https://github.com/chaya-nz/Fathom/releases) and you trust the source. If you're unsure where it came from, don't open it.
 
-1. Click **Done**. Don't click **Move to Bin**.
+If you decide to continue:
+
+1. Click **Done**.
 2. Open **System Settings › Privacy & Security** and scroll down to **Security**.
 3. Next to *"Fathom" was blocked to protect your Mac*, click **Open Anyway** and enter your Mac password if asked.
 4. Open Fathom again and click **Open Anyway** in the box that appears.
