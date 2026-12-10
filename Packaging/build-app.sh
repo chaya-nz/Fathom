@@ -4,11 +4,18 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ARCHS="${ARCHS:---arch arm64 --arch x86_64}"
-swift build -c release --product Fathom $ARCHS
-BIN="$(swift build -c release --product Fathom $ARCHS --show-bin-path)/Fathom"
+# Map the build folder away so source paths aren't compiled into the app.
+PREFIX="-Xswiftc -file-prefix-map -Xswiftc $PWD=."
+swift build -c release --product Fathom $ARCHS $PREFIX
+BIN="$(swift build -c release --product Fathom $ARCHS $PREFIX --show-bin-path)/Fathom"
 APP=dist/Fathom.app
 rm -rf "$APP" && mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/Fathom"
+# Remove debug-map entries, which record build-folder paths (and so the user name).
+strip -S -x "$APP/Contents/MacOS/Fathom"
+if grep -aqF "$HOME" "$APP/Contents/MacOS/Fathom"; then
+  echo "error: the app still contains $HOME; refusing to package it" >&2; exit 1
+fi
 cp Packaging/Info.plist "$APP/Contents/Info.plist"
 TMP=$(mktemp -d); swift Packaging/make-icon.swift "$TMP/AppIcon.iconset" >/dev/null
 iconutil -c icns "$TMP/AppIcon.iconset" -o "$APP/Contents/Resources/AppIcon.icns"; rm -rf "$TMP"
