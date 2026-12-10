@@ -6,6 +6,8 @@ A native macOS file manager with Everything-style instant filename search. It's 
 
 More: [search](docs/screenshots/search.png) · [large icons in dark mode](docs/screenshots/icons-dark.png) · [chaya.co.nz/fathom](https://chaya.co.nz/fathom)
 
+<a href="https://www.buymeacoffee.com/jswnz" target="_blank" rel="noopener noreferrer"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me a Coffee" height="60" width="217"></a>
+
 - **Minimum macOS:** 14 Sonoma. **Architectures:** Apple Silicon and Intel (universal binary).
 - **Distribution model:** not sandboxed. It is meant for Developer ID signing and notarization, not the Mac App Store (see [Distribution](#permissions--distribution)).
 - **Privacy:** filenames, the index, search history and saved searches stay on the Mac. The app makes no network connections and sends no telemetry.
@@ -177,6 +179,12 @@ FATHOM_DEMO_HOME=/Users/Shared/Alex FATHOM_DEMO_SIZE=1320x820 dist/Fathom.app/Co
 ```
 
 In demo mode Fathom treats `FATHOM_DEMO_HOME` as the home folder and uses its own fresh settings and index, so your real settings and index are left alone.
+
+## Support
+
+Fathom is free. If it saves you time, you can buy me a coffee:
+
+<a href="https://www.buymeacoffee.com/jswnz" target="_blank" rel="noopener noreferrer"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me a Coffee" height="60" width="217"></a>
 
 ## License
 
