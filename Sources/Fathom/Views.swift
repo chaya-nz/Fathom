@@ -12,6 +12,7 @@ struct WindowTabbing: NSViewRepresentable {
             w.tabbingIdentifier = "FathomBrowser"
             // Keep the tab bar visible like Explorer, even with one tab, so "+" is always there.
             if w.tabGroup?.isTabBarVisible == false { w.toggleTabBar(nil) }
+            if let size = AppEnv.demoWindowSize { w.setContentSize(size); w.center() }
         }
         return v
     }

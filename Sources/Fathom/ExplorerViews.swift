@@ -81,7 +81,7 @@ struct BrowserWindow: View {
                 if let p = tab?.path, FileManager.default.fileExists(atPath: p, isDirectory: &isDir), isDir.boolValue {
                     left.browse(URL(fileURLWithPath: p))
                 } else {
-                    left.browse(FileManager.default.homeDirectoryForCurrentUser)
+                    left.browse(AppEnv.home)
                 }
             }
         }
@@ -346,7 +346,7 @@ struct AddressRow: View {
     }
 
     func beginEdit() {
-        pathText = model.currentFolder?.path ?? model.scope?.path ?? NSHomeDirectory()
+        pathText = model.currentFolder?.path ?? model.scope?.path ?? AppEnv.home.path
         editingPath = true
         DispatchQueue.main.async { pathFocused = true }
     }
@@ -414,7 +414,7 @@ struct NavPane: View {
             VStack(alignment: .leading, spacing: 0) {
                 NavRow(title: "Search everything", symbol: "magnifyingglass", tint: .secondary, depth: 0,
                        selected: model.mode == .search && model.scope == nil) { model.showSearch(nil, scope: nil) }
-                NavFolder(url: FileManager.default.homeDirectoryForCurrentUser, title: "Home", symbol: "house.fill", tint: Color(Theme.accent), depth: 0, model: model)
+                NavFolder(url: AppEnv.home, title: "Home", symbol: "house.fill", tint: Color(Theme.accent), depth: 0, model: model)
                 Spacer().frame(height: 8)
                 NavHeader(title: "Quick access")
                 ForEach(services.pins, id: \.self) { p in
@@ -452,7 +452,7 @@ struct NavPane: View {
     }
 
     func pinStyle(_ p: String) -> (String, Color) {
-        let h = NSHomeDirectory()
+        let h = AppEnv.home.path
         switch p {
         case h + "/Desktop": return ("menubar.dock.rectangle", Color(Theme.accent))
         case h + "/Downloads": return ("arrow.down.circle.fill", .green)
@@ -466,7 +466,7 @@ struct NavPane: View {
     }
 
     var quickAccess: [(String, URL, String, Color)] {
-        let h = FileManager.default.homeDirectoryForCurrentUser
+        let h = AppEnv.home
         let items: [(String, String, Color)] = [
             ("Desktop", "menubar.dock.rectangle", Color(Theme.accent)),
             ("Downloads", "arrow.down.circle.fill", .green),

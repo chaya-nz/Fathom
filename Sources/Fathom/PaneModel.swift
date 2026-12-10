@@ -90,8 +90,8 @@ final class PaneModel: ObservableObject, Identifiable {
     @Published var ascending = true
     @Published var operation: OperationState?
     @Published var selection: [RowInfo] = []
-    @Published var viewMode: ViewMode = ViewMode(rawValue: UserDefaults.standard.string(forKey: "viewMode") ?? "") ?? .details {
-        didSet { UserDefaults.standard.set(viewMode.rawValue, forKey: "viewMode"); reloadToken += 1 }
+    @Published var viewMode: ViewMode = ViewMode(rawValue: AppEnv.defaults.string(forKey: "viewMode") ?? "") ?? .details {
+        didSet { AppEnv.defaults.set(viewMode.rawValue, forKey: "viewMode"); reloadToken += 1 }
     }
     @Published var stats: FolderStats?
     @Published var statsLoading = false

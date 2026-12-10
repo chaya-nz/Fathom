@@ -2,6 +2,10 @@
 
 A native macOS file manager with Everything-style instant filename search. It's built with Swift, SwiftUI and AppKit, and it's inspired by [Everything](https://www.voidtools.com) from voidtools. It is an independent implementation: no code, icons or branding are taken from Everything.
 
+![Fathom browsing a folder with the preview pane showing folder stats](docs/screenshots/browse.png)
+
+More: [search](docs/screenshots/search.png) · [large icons in dark mode](docs/screenshots/icons-dark.png) · [chaya.co.nz/fathom](https://chaya.co.nz/fathom)
+
 - **Minimum macOS:** 14 Sonoma. **Architectures:** Apple Silicon and Intel (universal binary).
 - **Distribution model:** not sandboxed. It is meant for Developer ID signing and notarization, not the Mac App Store (see [Distribution](#permissions--distribution)).
 - **Privacy:** filenames, the index, search history and saved searches stay on the Mac. The app makes no network connections and sends no telemetry.
@@ -161,6 +165,18 @@ Regex queries miss the 100 ms target at 1M entries.
 - Sorting by Location builds a path for every result. Expect about 1 s for over 1M results.
 - The `Kind` column uses Uniform Type descriptions based on the extension only; it doesn't inspect file contents.
 - The name sort is a byte-wise comparison of folded names, not Finder's locale-aware "natural" sort. Browse mode does use the natural sort.
+
+
+## Screenshots and demo mode
+
+The screenshots use made-up files, never a real home folder. To recreate them:
+
+```bash
+swift Packaging/make-demo.swift /Users/Shared/Alex
+FATHOM_DEMO_HOME=/Users/Shared/Alex FATHOM_DEMO_SIZE=1320x820 dist/Fathom.app/Contents/MacOS/Fathom -ApplePersistenceIgnoreState YES
+```
+
+In demo mode Fathom treats `FATHOM_DEMO_HOME` as the home folder and uses its own fresh settings and index, so your real settings and index are left alone.
 
 ## License
 

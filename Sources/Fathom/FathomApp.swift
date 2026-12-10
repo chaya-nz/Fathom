@@ -87,7 +87,9 @@ struct FathomApp: App {
         // their folders on relaunch.
         WindowGroup("Fathom", id: "browser", for: TabValue.self) { $tab in
             BrowserWindow(tab: $tab).environmentObject(services)
+                .defaultAppStorage(AppEnv.defaults)
         }
+        .defaultSize(width: 1280, height: 780)
         .commands { FathomCommands() }
 
         Settings { SettingsView().environmentObject(services) }
@@ -115,9 +117,9 @@ struct FathomCommands: Commands {
         CommandMenu("Go") {
             Button("Enclosing Folder") { pane?.goUp() }.keyboardShortcut(.upArrow, modifiers: .command).disabled(pane?.currentFolder == nil)
             Divider()
-            Button("Home") { pane?.browse(FileManager.default.homeDirectoryForCurrentUser) }.keyboardShortcut("h", modifiers: [.command, .shift])
-            Button("Desktop") { pane?.browse(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Desktop")) }.keyboardShortcut("d", modifiers: [.command, .option])
-            Button("Downloads") { pane?.browse(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads")) }.keyboardShortcut("l", modifiers: [.command, .option])
+            Button("Home") { pane?.browse(AppEnv.home) }.keyboardShortcut("h", modifiers: [.command, .shift])
+            Button("Desktop") { pane?.browse(AppEnv.home.appendingPathComponent("Desktop")) }.keyboardShortcut("d", modifiers: [.command, .option])
+            Button("Downloads") { pane?.browse(AppEnv.home.appendingPathComponent("Downloads")) }.keyboardShortcut("l", modifiers: [.command, .option])
             Button("Applications") { pane?.browse(URL(fileURLWithPath: "/Applications")) }.keyboardShortcut("a", modifiers: [.command, .shift])
         }
         CommandGroup(before: .windowList) {

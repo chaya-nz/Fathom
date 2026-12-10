@@ -36,25 +36,25 @@ final class AppServices: ObservableObject {
     @Published var appearance: AppearanceChoice { didSet { defaults.set(appearance.rawValue, forKey: "appearance"); appearance.apply() } }
     @Published var hotKey: HotKeyChoice { didSet { defaults.set(hotKey.rawValue, forKey: "hotKey"); HotKeyCenter.shared.register(hotKey) } }
 
-    private let defaults = UserDefaults.standard
+    private let defaults = AppEnv.defaults
     private var notifyScheduled = false
     /// Directories changed since the last notification; nil means "anything may have changed".
     private var pendingPaths: Set<String>? = []
     private var timer: Timer?
 
     private init() {
-        let d = UserDefaults.standard
-        roots = d.stringArray(forKey: "roots") ?? [NSHomeDirectory()]
+        let d = AppEnv.defaults
+        roots = d.stringArray(forKey: "roots") ?? [AppEnv.home.path]
         history = d.stringArray(forKey: "history") ?? []
         saved = (d.data(forKey: "saved")).flatMap { try? JSONDecoder().decode([SavedSearch].self, from: $0) } ?? []
         showHidden = d.bool(forKey: "showHidden")
         descendIntoPackages = d.bool(forKey: "descendIntoPackages")
         hotKey = HotKeyChoice(rawValue: d.string(forKey: "hotKey") ?? "") ?? .ctrlOptSpace
-        let h = NSHomeDirectory()
+        let h = AppEnv.home.path
         pins = d.stringArray(forKey: "pins") ?? (["Desktop", "Downloads", "Documents", "Pictures", "Music", "Movies"].map { h + "/" + $0 } + ["/Applications"])
             .filter { FileManager.default.fileExists(atPath: $0) }
         appearance = AppearanceChoice(rawValue: d.string(forKey: "appearance") ?? "") ?? .system
-        service = IndexService(storeURL: IndexService.defaultStoreURL, options: IndexerOptions(descendIntoPackages: d.bool(forKey: "descendIntoPackages")))
+        service = IndexService(storeURL: AppEnv.storeURL, options: IndexerOptions(descendIntoPackages: d.bool(forKey: "descendIntoPackages")))
         service.onChange = { [weak self] in DispatchQueue.main.async { self?.status = self?.service.status ?? IndexStatus() } }
         service.onPathsChanged = { [weak self] paths in DispatchQueue.main.async { self?.indexDidChange(paths) } }
         service.start(roots: roots)
@@ -174,6 +174,29 @@ final class TypeInfo: @unchecked Sendable {
         let i = NSWorkspace.shared.icon(for: t)
         icons[key] = i
         return i
+    }
+}
+
+/// Demo mode: launching with FATHOM_DEMO_HOME=/some/folder runs Fathom against that
+/// folder as if it were the home folder, with its own fresh settings and its own index.
+/// Used for screenshots and manual testing without touching the real home folder.
+enum AppEnv {
+    static let demoHome: URL? = ProcessInfo.processInfo.environment["FATHOM_DEMO_HOME"]
+        .map { URL(fileURLWithPath: $0, isDirectory: true).standardizedFileURL }
+    static var home: URL { demoHome ?? FileManager.default.homeDirectoryForCurrentUser }
+    static let defaults: UserDefaults = {
+        guard demoHome != nil, let d = UserDefaults(suiteName: "dev.fathom.Fathom.demo") else { return .standard }
+        d.removePersistentDomain(forName: "dev.fathom.Fathom.demo")   // every demo run starts fresh
+        return d
+    }()
+    /// Demo only: FATHOM_DEMO_SIZE=1280x800 sets the window's content size at launch.
+    static let demoWindowSize: NSSize? = {
+        guard demoHome != nil, let s = ProcessInfo.processInfo.environment["FATHOM_DEMO_SIZE"] else { return nil }
+        let p = s.split(separator: "x").compactMap { Double($0) }
+        return p.count == 2 ? NSSize(width: p[0], height: p[1]) : nil
+    }()
+    static var storeURL: URL {
+        demoHome.map { $0.appendingPathComponent(".fathom-demo/index.fathomindex") } ?? IndexService.defaultStoreURL
     }
 }
 
