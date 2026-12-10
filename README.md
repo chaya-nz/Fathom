@@ -12,6 +12,33 @@ More: [search](docs/screenshots/search.png) · [large icons in dark mode](docs/s
 - **Distribution model:** not sandboxed. It is meant for Developer ID signing and notarization, not the Mac App Store (see [Distribution](#permissions--distribution)).
 - **Privacy:** filenames, the index, search history and saved searches stay on the Mac. The app makes no network connections and sends no telemetry.
 
+## Install
+
+1. Download `Fathom-0.1.0.dmg` from the [latest release](https://github.com/chaya-nz/Fathom/releases/latest) and open it.
+2. Drag **Fathom** onto **Applications**.
+3. Open Fathom. The first time, macOS shows a security warning: see below.
+
+Requires macOS 14 Sonoma or later, on Apple silicon or Intel.
+
+### "Fathom" Not Opened: the macOS security warning
+
+The first time you open Fathom, macOS says **"Fathom" Not Opened**, because Apple could not verify it is free of malware. This is expected. macOS shows it for any app downloaded from the internet that hasn't yet been signed and checked by Apple. It doesn't mean anything is wrong with Fathom, and all of its source code is in this repository for anyone to check.
+
+1. Click **Done**. Don't click **Move to Bin**.
+2. Open **System Settings › Privacy & Security** and scroll down to **Security**.
+3. Next to *"Fathom" was blocked to protect your Mac*, click **Open Anyway** and enter your Mac password if asked.
+4. Open Fathom again and click **Open Anyway** in the box that appears.
+
+You only need to do this once. If the Open Anyway button isn't there, open Fathom again and check straight away: it only shows for about an hour after macOS blocks the app.
+
+Fathom may then ask for these permissions. Click **Allow** for the ones you want searchable:
+
+- **Desktop, Documents and Downloads folders:** Fathom reads file names there so it can search them. It doesn't open or upload your files.
+- **Removable and network volumes:** asked when you browse or index an external or network drive, for the same reason.
+- **Full Disk Access (optional):** only needed to search places macOS protects, such as Mail, Messages and Safari data. Fathom works without it; to turn it on, go to System Settings › Privacy & Security › Full Disk Access.
+
+The global quick-search shortcut needs no extra permission.
+
 ## Build & run
 
 Requires Xcode 15 or later (tested with Xcode 27.1 and Swift 6.4 on macOS 27.0.1).
