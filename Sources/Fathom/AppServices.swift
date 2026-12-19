@@ -185,8 +185,8 @@ enum AppEnv {
         .map { URL(fileURLWithPath: $0, isDirectory: true).standardizedFileURL }
     static var home: URL { demoHome ?? FileManager.default.homeDirectoryForCurrentUser }
     static let defaults: UserDefaults = {
-        guard demoHome != nil, let d = UserDefaults(suiteName: "dev.fathom.Fathom.demo") else { return .standard }
-        d.removePersistentDomain(forName: "dev.fathom.Fathom.demo")   // every demo run starts fresh
+        guard demoHome != nil, let d = UserDefaults(suiteName: "nz.co.chaya.fathom.demo") else { return .standard }
+        d.removePersistentDomain(forName: "nz.co.chaya.fathom.demo")   // every demo run starts fresh
         return d
     }()
     /// Demo only: FATHOM_DEMO_SIZE=1280x800 sets the window's content size at launch.
