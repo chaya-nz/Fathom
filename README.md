@@ -14,24 +14,13 @@ More: [search](docs/screenshots/search.png) · [large icons in dark mode](docs/s
 
 ## Install
 
-1. Download `Fathom-0.1.0.dmg` from the [latest release](https://github.com/chaya-nz/Fathom/releases/latest) and open it.
+1. Download `Fathom-0.1.1.dmg` from the [latest release](https://github.com/chaya-nz/Fathom/releases/latest) and open it.
 2. Drag **Fathom** onto **Applications**.
-3. Open Fathom. The first time, macOS shows a security warning: see below.
+3. Open Fathom. The first time, macOS asks *"Fathom" is an app downloaded from the internet. Are you sure you want to open it?* Click **Open**.
 
 Requires macOS 14 Sonoma or later, on Apple silicon or Intel.
 
-### "Fathom" Not Opened: the macOS security warning
-
-The first time you open Fathom 0.1.0, macOS may say **"Fathom" Not Opened** because this release isn't notarized by Apple. Only choose **Open Anyway** if you downloaded it from the [official Fathom GitHub releases page](https://github.com/chaya-nz/Fathom/releases) and you trust the source. If you're unsure where it came from, don't open it.
-
-If you decide to continue:
-
-1. Click **Done**.
-2. Open **System Settings › Privacy & Security** and scroll down to **Security**.
-3. Next to *"Fathom" was blocked to protect your Mac*, click **Open Anyway** and enter your Mac password if asked.
-4. Open Fathom again and click **Open Anyway** in the box that appears.
-
-You only need to do this once. If the Open Anyway button isn't there, open Fathom again and check straight away: it only shows for about an hour after macOS blocks the app.
+Fathom 0.1.1 and later are signed by **Chaya Ltd** and notarized by Apple, so there's no "Open Anyway" step. If you still have 0.1.0, which wasn't notarized, replace it with the latest release. Because 0.1.1 uses a new app ID (`nz.co.chaya.fathom`), macOS treats it as a new app: your settings, pins and folder permissions start fresh once, while your search index carries over.
 
 Fathom may then ask for these permissions. Click **Allow** for the ones you want searchable:
 
@@ -48,7 +37,7 @@ Requires Xcode 15 or later (tested with Xcode 27.1 and Swift 6.4 on macOS 27.0.1
 ```bash
 swift test                                   # 33 core tests (parser, search, indexing, FSEvents, file ops)
 swift run Fathom                             # debug run
-./Packaging/build-app.sh                     # dist/Fathom.app (universal, ad-hoc signed) + dist/Fathom-0.1.0.dmg
+./Packaging/build-app.sh                     # dist/Fathom.app (universal, ad-hoc signed) + dist/Fathom-<version>.dmg
 swift build -c release --product fathom-bench && .build/release/fathom-bench 1000000 30
 .build/release/fathom-bench --fs "$TMPDIR" 200000   # real filesystem scan benchmark (disposable tree)
 ```
@@ -125,12 +114,11 @@ Regex queries miss the 100 ms target at 1M entries.
 - **Access prompts:** macOS asks for access to Desktop, Documents, Downloads, removable and network volumes the first time they are read. Usage strings are in `Info.plist`.
 - **Full Disk Access** is only needed for TCC-protected data, such as Mail, Messages, Safari or other apps' containers. It does **not** grant access to folders that other users' POSIX permissions protect. The app says so where such folders appear, in the coverage popover and the browse error state.
 - **No root privileges** are needed or used.
-- **Signing status:** `build-app.sh` signs **ad hoc** only. No Developer ID credentials were available, so **the app is not notarized**. Gatekeeper will block it on other Macs until you sign and notarize it:
+- **Signing status:** releases are signed with Developer ID (Chaya Ltd) and notarized by Apple, with the ticket stapled to the DMG. Without signing settings, `build-app.sh` signs ad hoc for local use. To build a notarized release:
 
   ```bash
-  SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" ./Packaging/build-app.sh
-  xcrun notarytool submit dist/Fathom-0.1.0.dmg --keychain-profile <profile> --wait
-  xcrun stapler staple dist/Fathom-0.1.0.dmg
+  xcrun notarytool store-credentials fathom-notary --team-id 28ASK3JA33   # once
+  SIGN_IDENTITY="Developer ID Application: Chaya Ltd (28ASK3JA33)" NOTARY_PROFILE=fathom-notary ./Packaging/build-app.sh
   ```
 
 ## Filesystem notes
