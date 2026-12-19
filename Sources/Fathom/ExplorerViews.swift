@@ -712,6 +712,7 @@ struct StatusBar: View {
             }
             Spacer()
             if s.isBusy { ProgressView().controlSize(.mini); Text(s.phase).lineLimit(1).truncationMode(.middle) }
+            else if !s.liveUpdates { Text("Live updates off, retrying").foregroundStyle(.orange) }
             if model.mode != .search, let v = model.stats?.volume {
                 HStack(spacing: 5) {
                     Image(systemName: "internaldrive")
@@ -721,7 +722,7 @@ struct StatusBar: View {
             }
             Button { showCoverage.toggle() } label: {
                 HStack(spacing: 4) {
-                    if s.unreadableDirectories > 0 || !s.offlineRoots.isEmpty { Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange) }
+                    if s.unreadableDirectories > 0 || !s.offlineRoots.isEmpty || !s.liveUpdates { Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange) }
                     Text("Index: \(s.entries.formatted())").monospacedDigit()
                 }
             }

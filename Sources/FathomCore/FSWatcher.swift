@@ -34,10 +34,17 @@ public final class FSWatcher: @unchecked Sendable {
         return CFUUIDCreateString(nil, u) as String?
     }
 
+    /// Tests only: fail the next start attempts at the given stage, in order.
+    enum SimulatedFailure { case create, start }
+    static var simulatedFailures: [SimulatedFailure] = []
+
     /// Starts watching. `since` replays events after that id (0 = from now).
-    public func start(paths: [String], since: UInt64) {
+    /// Returns false when the stream couldn't be created or started; nothing is watched then.
+    @discardableResult
+    public func start(paths: [String], since: UInt64) -> Bool {
         stop()
-        guard !paths.isEmpty else { return }
+        guard !paths.isEmpty else { return true }
+        let simulated = FSWatcher.simulatedFailures.isEmpty ? nil : FSWatcher.simulatedFailures.removeFirst()
         var ctx = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(), retain: nil, release: nil, copyDescription: nil)
         let cb: FSEventStreamCallback = { _, info, count, pathsPtr, flagsPtr, idsPtr in
             let me = Unmanaged<FSWatcher>.fromOpaque(info!).takeUnretainedValue()
@@ -60,10 +67,14 @@ public final class FSWatcher: @unchecked Sendable {
         }
         let flags = FSEventStreamCreateFlags(kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagWatchRoot | kFSEventStreamCreateFlagNoDefer)
         let sinceId = since == 0 ? FSEventStreamEventId(kFSEventStreamEventIdSinceNow) : since
-        guard let s = FSEventStreamCreate(nil, cb, &ctx, paths as CFArray, sinceId, 0.25, flags) else { return }
+        guard simulated != .create, let s = FSEventStreamCreate(nil, cb, &ctx, paths as CFArray, sinceId, 0.25, flags) else { return false }
         FSEventStreamSetDispatchQueue(s, queue)
-        FSEventStreamStart(s)
+        guard simulated != .start, FSEventStreamStart(s) else {
+            FSEventStreamInvalidate(s); FSEventStreamRelease(s)
+            return false
+        }
         stream = s
+        return true
     }
 
     public func stop() {

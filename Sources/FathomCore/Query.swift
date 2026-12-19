@@ -276,8 +276,11 @@ public struct QueryParser {
             let t = s.lowercased().trimmingCharacters(in: .whitespaces)
             let units: [(String, Int64)] = [("tb", 1 << 40), ("gb", 1 << 30), ("mb", 1 << 20), ("kb", 1 << 10), ("t", 1 << 40), ("g", 1 << 30), ("m", 1 << 20), ("k", 1 << 10), ("b", 1)]
             for (u, mult) in units where t.hasSuffix(u) {
-                guard let n = Double(t.dropLast(u.count)), n >= 0 else { break }
-                return Int64(n * Double(mult))
+                guard let n = Double(t.dropLast(u.count)), n >= 0 else { break }   // n >= 0 also rejects NaN
+                let v = n * Double(mult)
+                // 2^63 is the smallest Double that doesn't fit in Int64 (Double(Int64.max) rounds up to it).
+                guard v.isFinite, v < 0x1p63 else { throw QueryError("Size '\(s)' is too large") }
+                return Int64(v)
             }
             guard let n = Int64(t), n >= 0 else { throw QueryError("Invalid size '\(s)'. Examples: size:>10mb, size:1kb..2mb, size:large") }
             return n

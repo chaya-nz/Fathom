@@ -65,7 +65,7 @@ On first launch Fathom indexes your home folder. You can change the indexed loca
 | `IndexService` | Lifecycle: load, start watching, scan or verify, apply events on a serial queue, then save. Also handles history-UUID validation and volume reconnects. |
 | `IndexStore` | Versioned binary format. Writes are atomic (temp file plus rename) and have a trailer check. A corrupt file or format change is moved aside as `.bad` and the index is rebuilt. |
 | `Query` / `SearchEngine` | Parser for a subset of Everything's syntax, compiled into matcher nodes. Matching runs in parallel, in order-preserving chunks, with cancellation and a regex time budget. |
-| `FileOps` | Trash, put-back, rename (`renamex_np` with `RENAME_EXCL`), new folder, duplicate, copy/move with conflict policies, and two-phase batch rename. |
+| `FileOps` | Trash, put-back, rename without replacing (`RENAME_EXCL`, or an exclusive-create claim where that flag is unsupported), new folder, duplicate, copy/move with conflict policies, and two-phase batch rename. |
 | `Sources/Fathom` | The app. A SwiftUI shell with a virtualised AppKit `NSTableView` for results, Quick Look, drag & drop, a global hotkey panel, tabs and dual panes. |
 
 ### Why a custom index instead of Spotlight
@@ -135,6 +135,7 @@ Regex queries miss the 100 ms target at 1M entries.
 
 ## Filesystem notes
 
+- **No-overwrite guarantee:** rename, move, batch rename and copy never replace an existing item. On APFS and Mac OS Extended this is atomic (`RENAME_EXCL`). exFAT, FAT and some network shares don't support that, so Fathom first claims the name with an exclusive create of an empty placeholder and then renames over it. Anything that appears at that name afterwards is refused or left alone. One narrow gap remains there: a program that opens Fathom's brief, empty placeholder *file* without exclusive create, and writes into it, loses what it wrote. On network shares, exclusive create is only as reliable as the server.
 - **Symlinks** are indexed but never followed, so loops are impossible.
 - **Other devices:** the indexer never crosses onto another device from a root (`st_dev` check).
 - **Packages** (`.app`, libraries) are indexed as single items. Settings can turn on indexing their contents.
@@ -156,7 +157,7 @@ Regex queries miss the 100 ms target at 1M entries.
 - Persistence round trip; rejection of corrupt and truncated index files; recovery after downtime.
 - Live FSEvents updates and replay after a restart.
 - Permission-denied folders are marked; symlinks are not followed; an offline root keeps its entries.
-- File operations: rename never overwrites; copy conflicts support keep both, skip and stop; moving a folder into itself is refused; partial results on cancellation; Trash and restore; batch rename with conflict detection and swaps.
+- File operations: rename never overwrites (including a destination created mid-rename on exFAT); copy conflicts support keep both, skip and stop; moving a folder into itself is refused; partial results on cancellation; Trash and restore; batch rename with conflict detection and swaps.
 
 **Implemented, verified manually (launched the app):**
 

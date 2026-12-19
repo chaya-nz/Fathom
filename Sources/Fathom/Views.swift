@@ -33,6 +33,10 @@ struct CoverageView: View {
             if !s.offlineRoots.isEmpty {
                 Text("Offline locations keep their last known contents and are re-verified when they reconnect.").font(.callout).foregroundStyle(.secondary)
             }
+            if !s.liveUpdates {
+                Text("Live updates are off: macOS couldn't start watching for file changes, so new, moved or deleted files may not show yet. Fathom keeps retrying and catches up when it succeeds; Rescan Now refreshes everything.")
+                    .font(.callout).foregroundStyle(.orange)
+            }
             if s.unreadableDirectories > 0 {
                 Text("\(s.unreadableDirectories) folder\(s.unreadableDirectories == 1 ? "" : "s") couldn't be read (permissions or privacy protection). Their contents are missing from results. Full Disk Access helps only for macOS privacy-protected locations, not for folders other users own.")
                     .font(.callout).foregroundStyle(.secondary)

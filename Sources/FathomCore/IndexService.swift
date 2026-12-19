@@ -10,6 +10,8 @@ public struct IndexStatus: Sendable, Equatable {
     public var roots: [String] = []
     public var loadNote: String?          // e.g. "Index rebuilt: format changed"
     public var lastSaved: Date?
+    /// False while the file watcher couldn't start: results can miss changes until a retry succeeds.
+    public var liveUpdates = true
     public init() {}
 }
 
@@ -37,6 +39,9 @@ public final class IndexService: @unchecked Sendable {
     public var onPathsChanged: (@Sendable ([String]?) -> Void)?
     /// Cancelled by `stop()` so quitting doesn't wait for a long scan to finish.
     private let shutdown = CancelToken()
+    /// Seconds between attempts to restart a file watcher that failed to start.
+    public var watchRetryInterval: TimeInterval = 30
+    private var retryScheduled = false
     /// Set when a scan or rescan stopped early because of `stop()`.
     private var interrupted = false
 
@@ -105,7 +110,7 @@ public final class IndexService: @unchecked Sendable {
 
             let since = historyOK ? index.lastEventId : FSWatcher.currentEventId
             if !historyOK { index.lastEventId = since }
-            watcher.start(paths: want, since: since)
+            startWatching(want, since: since)
             refreshRoots()
 
             for r in want where !have.contains(r) {
@@ -125,7 +130,7 @@ public final class IndexService: @unchecked Sendable {
             if shutdown.isCancelled { interrupted = true; return }   // saveSync() handles the partial scan
             rebuildSortNow()
             loadedHistoryUsable = true
-            setPhase("Up to date", busy: false)
+            setPhase(readyPhase, busy: false)
             onPathsChanged?(nil)
             scheduleSaveTimer()
             save()
@@ -151,7 +156,7 @@ public final class IndexService: @unchecked Sendable {
             if shutdown.isCancelled { interrupted = true; return }
             refreshRoots()
             rebuildSortNow()
-            setPhase("Up to date", busy: false)
+            setPhase(readyPhase, busy: false)
             onPathsChanged?(nil)
         }
     }
@@ -164,8 +169,31 @@ public final class IndexService: @unchecked Sendable {
             let back = before.subtracting(status.offlineRoots)
             for r in back { setPhase("Reconnecting \(r)…", busy: true); indexer.reconcile(path: r, recursive: true, cancel: shutdown) }
             if shutdown.isCancelled { interrupted = interrupted || !back.isEmpty; return }
-            if !back.isEmpty { watcher.start(paths: index.rootPaths(), since: index.lastEventId); onPathsChanged?(nil) }
-            setPhase("Up to date", busy: false)
+            if !back.isEmpty { startWatching(index.rootPaths(), since: index.lastEventId); onPathsChanged?(nil) }
+            setPhase(readyPhase, busy: false)
+        }
+    }
+
+    /// Phase shown when no work is running; never "Up to date" while changes aren't being watched.
+    private var readyPhase: String { status.liveUpdates ? "Up to date" : "Indexed, but live updates are off. Retrying…" }
+
+    /// Starts the watcher (on the work queue). On failure, marks live updates as off and retries;
+    /// a retry replays events since the last applied id, so changes made meanwhile are caught up.
+    private func startWatching(_ paths: [String], since: UInt64) {
+        let ok = watcher.start(paths: paths, since: since)
+        statusLock.lock(); _status.liveUpdates = ok; statusLock.unlock()
+        if ok {
+            if status.phase == "Indexed, but live updates are off. Retrying…" { setPhase(readyPhase, busy: false) }
+            return
+        }
+        onChange?()
+        guard !retryScheduled else { return }
+        retryScheduled = true
+        work.asyncAfter(deadline: .now() + watchRetryInterval) { [weak self] in
+            guard let self else { return }
+            self.retryScheduled = false
+            guard !self.shutdown.isCancelled, !self.status.liveUpdates else { return }
+            self.startWatching(self.index.rootPaths(), since: self.index.lastEventId)
         }
     }
 
@@ -181,7 +209,7 @@ public final class IndexService: @unchecked Sendable {
         if shutdown.isCancelled { return }
         if batch.lastEventId > 0 { index.write { index.lastEventId = max(index.lastEventId, batch.lastEventId) } }
         if batch.subtrees.contains(where: { r in index.rootPaths().contains(r) }) { refreshRoots() }
-        if status.phase.hasPrefix("Catching up") { setPhase("Up to date", busy: false) }
+        if status.phase.hasPrefix("Catching up") { setPhase(readyPhase, busy: false) }
         scheduleSortRebuild()
         onChange?()
         onPathsChanged?(batch.fullRescan ? nil : Array(batch.subtrees.union(batch.directories)))

@@ -61,6 +61,22 @@ final class QueryParserTests: XCTestCase {
         XCTAssertThrowsError(try p.parse("size:>lots"))
     }
 
+    func testOversizedSizesThrowInsteadOfTrapping() throws {
+        for q in ["size:1e300tb", "size:infkb", "size:infinitymb", "size:8388608tb", "size:9223372036854775808",
+                  "size:nanb", "size:-1kb", "size:>1e300tb", "size:1kb..1e300tb"] {
+            XCTAssertThrowsError(try p.parse(q), q)
+        }
+        // Just under 2^63 bytes still works; 8388608 TB is exactly 2^63 and is rejected above.
+        XCTAssertEqual(try p.parse("size:8388607tb"), .size(.eq, 8_388_607 << 40, 0))
+        XCTAssertEqual(try p.parse("size:9223372036854775807"), .size(.eq, .max, 0))
+        XCTAssertEqual(try p.parse("size:1.5kb"), .size(.eq, 1536, 0))
+        XCTAssertEqual(try p.parse("size:512"), .size(.eq, 512, 0))
+        XCTAssertEqual(try p.parse("size:2gb"), .size(.eq, 2 << 30, 0))
+        XCTAssertEqual(try p.parse("size:1tb"), .size(.eq, 1 << 40, 0))
+        XCTAssertEqual(try p.parse("size:1kb..2mb"), .size(.range, 1024, 2 << 20))
+        XCTAssertThrowsError(try p.parse("size:lots"))
+    }
+
     func testFilterInsideGroup() throws {
         guard case .or(let xs) = try p.parse("<size:>1mb | ext:pdf>") else { return XCTFail() }
         XCTAssertEqual(xs[0], .size(.gt, 1 << 20, 0))
@@ -275,6 +291,35 @@ final class IndexingTests: XCTestCase {
         XCTAssertEqual(try names("a.txt", idx), [])
     }
 
+    func testWatcherStartFailureIsReportedAndRetried() throws {
+        let fx = try Fixture()
+        try fx.file("start.txt")
+        let store = fx.root.deletingLastPathComponent().appendingPathComponent("\(UUID().uuidString).idx")
+        defer { try? FileManager.default.removeItem(at: store); FSWatcher.simulatedFailures = [] }
+        FSWatcher.simulatedFailures = [.create, .start]   // first attempt, then first retry, fail
+        let svc = IndexService(storeURL: store)
+        svc.watchRetryInterval = 0.2
+        svc.start(roots: [fx.root.path])
+        svc.waitUntilIdle()
+        XCTAssertFalse(svc.status.liveUpdates)
+        XCTAssertNotEqual(svc.status.phase, "Up to date")
+        XCTAssertEqual(try names("start", svc.index), ["start.txt"])   // the initial index is still usable
+
+        // A file created while watching is down must show up once a retry succeeds.
+        try fx.file("made-while-down.txt")
+        let deadline = Date().addingTimeInterval(10)
+        var caughtUp = false
+        while Date() < deadline && !caughtUp {
+            svc.waitUntilIdle()
+            caughtUp = try svc.status.liveUpdates && names("made-while-down", svc.index) == ["made-while-down.txt"]
+            if !caughtUp { Thread.sleep(forTimeInterval: 0.1) }
+        }
+        svc.stop()
+        XCTAssertTrue(caughtUp, "watcher didn't recover, or missed the change made while it was down")
+        XCTAssertTrue(FSWatcher.simulatedFailures.isEmpty)
+        XCTAssertEqual(svc.status.phase, "Up to date")
+    }
+
     func testLiveFSEventsUpdate() throws {
         let fx = try Fixture()
         try fx.file("start.txt")
@@ -316,16 +361,7 @@ final class FileOpsTests: XCTestCase {
     /// Mac OS Extended disk image and check rename, batch rename and moves still work
     /// and still never overwrite.
     func testRenameOnNonAPFSVolumes() throws {
-        for fs in ["ExFAT", "HFS+"] {
-            let fx = try Fixture()
-            let img = fx.root.appendingPathComponent("v.dmg").path, mnt = fx.root.appendingPathComponent("mnt").path
-            try FileManager.default.createDirectory(atPath: mnt, withIntermediateDirectories: true)
-            guard run("/usr/bin/hdiutil", ["create", "-size", "8m", "-fs", fs, "-volname", "T", img, "-quiet"]),
-                  run("/usr/bin/hdiutil", ["attach", img, "-mountpoint", mnt, "-nobrowse", "-quiet"]) else {
-                throw XCTSkip("Couldn't create or mount a \(fs) disk image here")
-            }
-            defer { _ = run("/usr/bin/hdiutil", ["detach", mnt, "-force", "-quiet"]) }
-            let root = URL(fileURLWithPath: mnt)
+        try withNonAPFSVolumes { fs, root in
             let folder = try FileOps.newFolder(in: root)
             let renamed = try FileOps.rename(folder, to: "Projects")
             XCTAssertTrue(FileOps.exists(renamed), fs)
@@ -338,6 +374,57 @@ final class FileOpsTests: XCTestCase {
             let plan = FileOps.planRename([renamed.appendingPathComponent("a.txt")], rule: { var r = FileOps.RenameRule(); r.prefix = "x-"; return r }())
             XCTAssertTrue(FileOps.applyRename(plan).isCompleteSuccess, fs)
             XCTAssertTrue(FileOps.exists(renamed.appendingPathComponent("x-a.txt")), fs)
+        }
+    }
+
+    /// Something else creates the destination inside the old check-then-rename window.
+    func testNonAPFSRenameRaceNeverOverwrites() throws {
+        defer { FileOps.renameFallbackHook = nil }
+        // Mac OS Extended supports RENAME_EXCL itself, so only exFAT takes the fallback path.
+        try withNonAPFSVolumes(["ExFAT"]) { fs, root in
+            // File: the other program's exclusive create is refused, so nothing of theirs exists to lose.
+            let a = try FileOps.newFile(in: root, name: "a.txt", contents: Data("mine".utf8))
+            var theirCreate: Int32 = 0
+            FileOps.renameFallbackHook = { to in
+                let fd = open(to, O_WRONLY | O_CREAT | O_EXCL, 0o644)
+                theirCreate = fd >= 0 ? 0 : errno
+                if fd >= 0 { close(fd) }
+            }
+            theirCreate = -1
+            XCTAssertEqual(FileOps.renameNoReplace(a.path, root.appendingPathComponent("b.txt").path), 0, fs)
+            XCTAssertEqual(theirCreate, EEXIST, "\(fs): hook should run in the fallback and be refused")
+            XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("b.txt")), "mine", fs)
+
+            // Folder: their file lands in our placeholder folder, so our rename fails and leaves it alone.
+            let src = try FileOps.newFolder(in: root, name: "src")
+            let dest = root.appendingPathComponent("dest")
+            FileOps.renameFallbackHook = { to in try? Data("theirs".utf8).write(to: URL(fileURLWithPath: to).appendingPathComponent("t.txt")) }
+            XCTAssertNotEqual(FileOps.renameNoReplace(src.path, dest.path), 0, fs)
+            XCTAssertEqual(try String(contentsOf: dest.appendingPathComponent("t.txt")), "theirs", fs)
+            XCTAssertTrue(FileOps.exists(src), fs)
+
+            // Copy and move go through the same helper: an existing destination is never replaced.
+            FileOps.renameFallbackHook = nil
+            try Data("keep".utf8).write(to: root.appendingPathComponent("c.txt"))
+            XCTAssertThrowsError(try FileOps.copyExclusive(root.appendingPathComponent("b.txt"), to: root.appendingPathComponent("c.txt")), fs)
+            XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("c.txt")), "keep", fs)
+            XCTAssertEqual(FileOps.renameNoReplace(root.appendingPathComponent("b.txt").path, root.appendingPathComponent("c.txt").path), EEXIST, fs)
+            XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("c.txt")), "keep", fs)
+        }
+    }
+
+    /// Runs `body` on freshly mounted exFAT and Mac OS Extended disk images (no RENAME_EXCL there).
+    private func withNonAPFSVolumes(_ kinds: [String] = ["ExFAT", "HFS+"], _ body: (String, URL) throws -> Void) throws {
+        for fs in kinds {
+            let fx = try Fixture()
+            let img = fx.root.appendingPathComponent("v.dmg").path, mnt = fx.root.appendingPathComponent("mnt").path
+            try FileManager.default.createDirectory(atPath: mnt, withIntermediateDirectories: true)
+            guard run("/usr/bin/hdiutil", ["create", "-size", "8m", "-fs", fs, "-volname", "T", img, "-quiet"]),
+                  run("/usr/bin/hdiutil", ["attach", img, "-mountpoint", mnt, "-nobrowse", "-quiet"]) else {
+                throw XCTSkip("Couldn't create or mount a \(fs) disk image here")
+            }
+            defer { _ = run("/usr/bin/hdiutil", ["detach", mnt, "-force", "-quiet"]) }
+            try body(fs, URL(fileURLWithPath: mnt))
         }
     }
 

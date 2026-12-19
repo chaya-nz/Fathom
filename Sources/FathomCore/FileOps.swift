@@ -80,7 +80,7 @@ public enum FileOps {
         // Allow case-only renames on case-insensitive volumes.
         // Case-only rename on a case-insensitive volume: both paths resolve to the
         // same inode. On case-sensitive volumes they are different files, so
-        // RENAME_EXCL must still apply.
+        // no-replace must still apply.
         var a = stat(), b = stat()
         let caseOnly = lstat(url.path, &a) == 0 && lstat(dest.path, &b) == 0 && a.st_dev == b.st_dev && a.st_ino == b.st_ino
         if !caseOnly && exists(dest) { throw FileOpError.exists(newName) }
@@ -93,17 +93,44 @@ public enum FileOps {
     }
 
     /// Renames without replacing an existing item; returns 0 or an errno.
-    /// RENAME_EXCL makes this atomic on APFS. Other file systems (Mac OS Extended,
-    /// exFAT, FAT, SMB/NFS shares) reject the flag with ENOTSUP, so there we check
-    /// that the destination is free and then do a plain rename.
+    /// RENAME_EXCL makes this atomic on APFS and Mac OS Extended. Some file systems (exFAT,
+    /// FAT, some SMB/NFS shares) reject that flag with ENOTSUP. There the destination name is
+    /// claimed atomically first, with an exclusive create of an empty placeholder of the
+    /// same kind (O_EXCL file or mkdir), and the item is then renamed over that placeholder.
+    /// Anything that appears at the name after the claim either fails to be created
+    /// (EEXIST) or, for a folder, makes the final rename fail (ENOTEMPTY) and is left alone.
+    /// Residual risk on those file systems: a program that opens our empty placeholder
+    /// *file* without O_EXCL in that short window, and writes into it, loses what it wrote.
+    /// On network shares, exclusive create is only as reliable as the server makes it.
     static func renameNoReplace(_ from: String, _ to: String) -> Int32 {
         if renamex_np(from, to, UInt32(RENAME_EXCL)) == 0 { return 0 }
         let code = errno
         guard code == ENOTSUP || code == EINVAL else { return code }
         var st = stat()
-        if lstat(to, &st) == 0 { return EEXIST }
-        return Darwin.rename(from, to) == 0 ? 0 : errno
+        guard lstat(from, &st) == 0 else { return errno }
+        let isDir = st.st_mode & S_IFMT == S_IFDIR
+        if isDir {
+            guard mkdir(to, 0o700) == 0 else { return errno }
+        } else {
+            let fd = open(to, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+            guard fd >= 0 else { return errno }
+            close(fd)
+        }
+        var claimed = stat()
+        lstat(to, &claimed)
+        renameFallbackHook?(to)
+        if Darwin.rename(from, to) == 0 { return 0 }
+        let err = errno
+        // Remove the placeholder only if it's still ours and still empty.
+        var now = stat()
+        if lstat(to, &now) == 0, now.st_dev == claimed.st_dev, now.st_ino == claimed.st_ino {
+            if isDir { rmdir(to) } else if now.st_size == 0 { unlink(to) }
+        }
+        return err
     }
+
+    /// Tests only: runs between claiming the name and the rename in the non-APFS fallback.
+    static var renameFallbackHook: ((String) -> Void)?
 
     public static func newFolder(in dir: URL, name: String = "untitled folder") throws -> URL {
         let u = uniqueURL(in: dir, name: name)
