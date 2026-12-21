@@ -428,6 +428,121 @@ final class FileOpsTests: XCTestCase {
         }
     }
 
+    private func ejectAndWait(_ u: URL, attempts: Int = 1) -> EjectError? {
+        let done = expectation(description: "eject")
+        nonisolated(unsafe) var result: EjectError?
+        VolumeEjector.eject(u, attempts: attempts, retryDelay: 0.5) { result = $0; done.fulfill() }
+        wait(for: [done], timeout: 60)
+        return result
+    }
+    private func isMounted(_ u: URL) -> Bool {
+        (FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: nil, options: []) ?? []).contains { $0.path.hasSuffix(u.path) }
+    }
+
+    /// Every example in the Search Syntax guide must parse, and mean what it looks like:
+    /// an unknown "x:y" is silently treated as plain text.
+    func testHelpSearchExamplesWork() throws {
+        func plainText(_ n: QueryNode) -> [String] {
+            switch n {
+            case .and(let k), .or(let k): return k.flatMap(plainText)
+            case .not(let k): return plainText(k)
+            case .text(let t): return t.regex ? [] : [t.pattern]
+            default: return []
+            }
+        }
+        let guide = try XCTUnwrap(HelpGuide.all.first { $0.id == "syntax" })
+        let examples = guide.lines.compactMap { HelpGuide.row($0)?.0 }
+            + ["invoice ext:pdf dm:thisyear", "audio:", "video:", "doc:", "zip:", "exe:", "dm:2024-05-31"]
+            + ["tiny", "small", "medium", "huge", "gigantic"].map { "size:" + $0 }
+            + ["yesterday", "thisweek", "lastweek", "thismonth", "lastmonth", "thisyear", "lastyear"].map { "dm:" + $0 }
+        XCTAssertGreaterThan(examples.count, 40)
+        for e in examples {
+            let node = try QueryParser().parse(e)
+            XCTAssertNotEqual(node, .all, e)
+            for t in plainText(node) { XCTAssertFalse(t.contains(":"), "\(e) was read as plain text") }
+        }
+    }
+
+    func testHelpGuidesAreWellFormed() {
+        XCTAssertEqual(Set(HelpGuide.all.map(\.id)).count, HelpGuide.all.count)
+        for g in HelpGuide.all {
+            for l in g.lines where l.hasPrefix("=") { XCTAssertNotNil(HelpGuide.row(l), l) }
+            XCTAssertTrue(g.matches(g.title))
+        }
+        XCTAssertTrue(HelpGuide.all.contains { $0.id == "drives" && $0.matches("unplug EJECT") })
+        XCTAssertFalse(HelpGuide.all.contains { $0.matches("zzzz") })
+    }
+
+    func testStartupDiskCannotBeEjected() {
+        XCTAssertFalse(VolumeEjector.canEject(URL(fileURLWithPath: "/")))
+        XCTAssertFalse(VolumeEjector.canEject(URL(fileURLWithPath: "/System/Volumes/Data")))
+        XCTAssertNotNil(ejectAndWait(URL(fileURLWithPath: "/")))
+    }
+
+    /// A drive with an open file must stay mounted and intact; once it's closed, eject works.
+    func testEjectRefusesBusyDriveThenSucceeds() throws {
+        try withNonAPFSVolumes(["ExFAT", "APFS"]) { fs, vol in
+            XCTAssertTrue(VolumeEjector.canEject(vol), fs)
+            let f = vol.appendingPathComponent("open.txt")
+            try Data("keep".utf8).write(to: f)
+            let h = try FileHandle(forUpdating: f)
+            let e = ejectAndWait(vol, attempts: 2)
+            XCTAssertEqual(e?.holder, getpid(), fs)
+            XCTAssertTrue(isMounted(vol), fs)
+            XCTAssertEqual(try String(contentsOf: f), "keep", fs)
+            try h.close()
+            XCTAssertNil(ejectAndWait(vol), fs)
+            XCTAssertFalse(isMounted(vol), fs)
+        }
+    }
+
+    /// A file closed while eject is retrying doesn't make it fail.
+    func testEjectRetriesWhileBrieflyBusy() throws {
+        try withNonAPFSVolumes(["APFS"]) { _, vol in
+            let f = vol.appendingPathComponent("open.txt")
+            try Data("x".utf8).write(to: f)
+            let h = try FileHandle(forReadingFrom: f)
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.7) { try? h.close() }
+            XCTAssertNil(ejectAndWait(vol, attempts: 5))
+            XCTAssertFalse(isMounted(vol))
+        }
+    }
+
+    /// Data written just before eject is on the drive when it comes back.
+    func testDataSurvivesEject() throws {
+        let fx = try Fixture()
+        let img = fx.root.appendingPathComponent("v.dmg").path, mnt = fx.root.appendingPathComponent("mnt")
+        try FileManager.default.createDirectory(at: mnt, withIntermediateDirectories: true)
+        let attach = ["attach", img, "-mountpoint", mnt.path, "-nobrowse", "-quiet"]
+        guard run("/usr/bin/hdiutil", ["create", "-size", "40m", "-fs", "ExFAT", "-volname", "T", img, "-quiet"]), run("/usr/bin/hdiutil", attach) else {
+            throw XCTSkip("Couldn't mount a disk image here")
+        }
+        defer { _ = run("/usr/bin/hdiutil", ["detach", mnt.path, "-force", "-quiet"]) }
+        let data = Data((0..<20_000_000).map { UInt8(truncatingIfNeeded: $0 &* 31) })
+        try data.write(to: mnt.appendingPathComponent("big.bin"))
+        XCTAssertNil(ejectAndWait(mnt))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: mnt.appendingPathComponent("big.bin").path))
+        XCTAssertTrue(run("/usr/bin/hdiutil", attach))
+        XCTAssertEqual(try Data(contentsOf: mnt.appendingPathComponent("big.bin")), data)
+    }
+
+    /// While paused for an eject, scans skip the volume; a failed eject re-verifies it.
+    func testPausedVolumeIsSkippedThenVerified() throws {
+        let fx = try Fixture()
+        _ = try fx.file("vol/a.txt")
+        let svc = IndexService(storeURL: fx.root.appendingPathComponent("idx"))
+        let vol = Indexer.normalize(fx.root.appendingPathComponent("vol").path)
+        svc.start(roots: [vol]); svc.waitUntilIdle()
+        defer { svc.stop() }
+        svc.pauseScanning(volumes: [vol])
+        _ = try fx.file("vol/b.txt")
+        svc.rescanAll(); svc.waitUntilIdle()
+        XCTAssertNil(svc.index.id(forPath: vol + "/b.txt"))
+        svc.resumeScanning(volumes: [vol]); svc.waitUntilIdle()
+        XCTAssertNotNil(svc.index.id(forPath: vol + "/b.txt"))
+        XCTAssertNotNil(svc.index.id(forPath: vol + "/a.txt"))
+    }
+
     private func run(_ tool: String, _ args: [String]) -> Bool {
         let p = Process(); p.executableURL = URL(fileURLWithPath: tool); p.arguments = args
         p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice

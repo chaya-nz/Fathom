@@ -108,12 +108,20 @@ final class PaneModel: ObservableObject, Identifiable {
     private var cancel: CancelToken?
     private let queue = DispatchQueue(label: "fathom.search", qos: .userInitiated, attributes: .concurrent)
     private var observer: NSObjectProtocol?
+    private var unmountObserver: NSObjectProtocol?
 
     init(shown: Bool = true) {
         isShown = shown
         observer = NotificationCenter.default.addObserver(forName: AppServices.indexChanged, object: nil, queue: .main) { [weak self] note in
             let paths = note.userInfo?["paths"] as? [String]
             MainActor.assumeIsolated { self?.indexChanged(paths) }
+        }
+        unmountObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didUnmountNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                // The open folder went away with its drive: go home instead of listing files that are gone.
+                guard let self, let u = self.currentFolder, u.path.hasPrefix("/Volumes/"), !FileManager.default.fileExists(atPath: u.path) else { return }
+                self.setMode(.browse(AppEnv.home), record: false)
+            }
         }
         if shown { runSearch() }
     }
@@ -423,6 +431,7 @@ final class PaneModel: ObservableObject, Identifiable {
 
     /// Copy or move with conflict prompt, background execution, progress and cancel.
     func transfer(_ urls: [URL], to dir: URL, mode: TransferMode, undo: UndoManager?) {
+        guard !(urls + [dir]).contains(where: services.isEjecting) else { NSSound.beep(); return }
         let conflicts = urls.filter { FileOps.exists(dir.appendingPathComponent($0.lastPathComponent)) && $0.deletingLastPathComponent().path != dir.path }
         var policy: ConflictPolicy = .keepBoth
         if !conflicts.isEmpty {
@@ -438,6 +447,8 @@ final class PaneModel: ObservableObject, Identifiable {
             }
         }
         let token = CancelToken()
+        let transferId = UUID()
+        services.transfers[transferId] = Set((urls.map { $0.deletingLastPathComponent() } + [dir]).compactMap(VolumeEjector.volume))
         let verb = mode == .copy ? "Copying" : "Moving"
         operation = OperationState(text: "\(verb) \(urls.count) item\(urls.count == 1 ? "" : "s")…", cancel: token)
         DispatchQueue.global(qos: .userInitiated).async {
@@ -446,6 +457,7 @@ final class PaneModel: ObservableObject, Identifiable {
             }
             DispatchQueue.main.async {
                 self.operation = nil
+                self.services.transfers[transferId] = nil
                 self.report(rep, verb: mode == .copy ? "Copied" : "Moved")
                 if mode == .move {
                     let moved = rep.items.filter { $0.status == .done }

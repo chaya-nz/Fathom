@@ -80,25 +80,32 @@ extension FocusedValues {
 @main
 struct FathomApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
-    @StateObject private var services = AppServices.shared
 
+    // Don't observe AppServices here: every index change would rebuild the menu bar and
+    // blank whichever menu is open. The views observe it themselves.
     var body: some Scene {
         // Each tab is a window holding the folder it shows, so tabs restore to
         // their folders on relaunch.
         WindowGroup("Fathom", id: "browser", for: TabValue.self) { $tab in
-            BrowserWindow(tab: $tab).environmentObject(services)
+            BrowserWindow(tab: $tab).environmentObject(AppServices.shared)
                 .defaultAppStorage(AppEnv.defaults)
         }
         .defaultSize(width: 1280, height: 780)
-        .commands { FathomCommands() }
+        .commands { FathomCommands(); HelpCommands() }
 
-        Settings { SettingsView().environmentObject(services) }
+        Window("Fathom Help", id: "help") { HelpView() }
+            .defaultSize(width: 860, height: 620)
+            .notReopenedAtLaunch()
+
+        Settings { SettingsView().environmentObject(AppServices.shared) }
     }
 }
 
 struct FathomCommands: Commands {
     @FocusedValue(\.pane) var pane
     @Environment(\.openWindow) var openWindow
+    /// Read from defaults so only a theme change, not every index change, rebuilds the menus.
+    @AppStorage("appearance", store: AppEnv.defaults) private var appearance = AppearanceChoice.system
 
     var body: some Commands {
         CommandGroup(after: .newItem) {
@@ -113,6 +120,12 @@ struct FathomCommands: Commands {
         }
         CommandGroup(after: .textEditing) {
             Button("Find") { pane?.showSearch() }.keyboardShortcut("f", modifiers: .command)
+        }
+        CommandGroup(before: .toolbar) {
+            Picker("Appearance", selection: Binding(get: { appearance }, set: { AppServices.shared.appearance = $0 })) {
+                ForEach(AppearanceChoice.allCases) { Text($0.label).tag($0) }
+            }
+            Divider()
         }
         CommandMenu("Go") {
             Button("Enclosing Folder") { pane?.goUp() }.keyboardShortcut(.upArrow, modifiers: .command).disabled(pane?.currentFolder == nil)

@@ -174,6 +174,26 @@ public final class IndexService: @unchecked Sendable {
         }
     }
 
+    /// Stops reading these volumes at once, so a scan can't block ejecting them.
+    public func pauseScanning(volumes: Set<String>) { indexer.setPaused(volumes, true) }
+
+    /// Ends the pause once skipped work has drained. If the volumes are still mounted
+    /// (the eject failed), re-verifies their roots, since changes may have been skipped.
+    public func resumeScanning(volumes: Set<String>) {
+        work.async { [self] in
+            indexer.setPaused(volumes, false)
+            let mounted = index.rootPaths().filter { r in
+                volumes.contains { r == $0 || r.hasPrefix($0 + "/") } && FileManager.default.fileExists(atPath: r)
+            }
+            guard !mounted.isEmpty else { return }
+            for r in mounted { setPhase("Verifying \(r)…", busy: true); indexer.reconcile(path: r, recursive: true, cancel: shutdown) }
+            if shutdown.isCancelled { interrupted = true; return }
+            setPhase(readyPhase, busy: false)
+            scheduleSortRebuild()
+            onPathsChanged?(nil)
+        }
+    }
+
     /// Phase shown when no work is running; never "Up to date" while changes aren't being watched.
     private var readyPhase: String { status.liveUpdates ? "Up to date" : "Indexed, but live updates are off. Retrying…" }
 

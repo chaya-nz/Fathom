@@ -38,6 +38,16 @@ public final class Indexer: @unchecked Sendable {
     public var options: IndexerOptions
     private let stateLock = NSLock()
     private var _progress = IndexerProgress()
+    /// Folders not to read for now: a scan skips them, so it can't keep a drive busy during eject.
+    private var _paused: Set<String> = []
+    public func setPaused(_ paths: Set<String>, _ on: Bool) {
+        stateLock.lock(); defer { stateLock.unlock() }
+        if on { _paused.formUnion(paths) } else { _paused.subtract(paths) }
+    }
+    private func isPaused(_ path: String) -> Bool {
+        stateLock.lock(); defer { stateLock.unlock() }
+        return _paused.contains { path == $0 || path.hasPrefix($0 + "/") }
+    }
     public var progress: IndexerProgress { stateLock.lock(); defer { stateLock.unlock() }; return _progress }
 
     static let packageExtensions: Set<String> = [
@@ -82,6 +92,7 @@ public final class Indexer: @unchecked Sendable {
         var queue: [(Int32, String)] = [(target!, path)]
         while let (dir, dirPath) = queue.popLast() {
             if cancel?.isCancelled == true { return }
+            if isPaused(dirPath) { continue }
             stateLock.lock(); _progress.pendingDirectories = queue.count; stateLock.unlock()
             let newDirs = reconcileOne(dir: dir, path: dirPath, recurseAll: forceRecursive)
             queue.append(contentsOf: newDirs)

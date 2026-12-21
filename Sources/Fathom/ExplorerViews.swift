@@ -73,7 +73,7 @@ struct BrowserWindow: View {
         .background(Color(Theme.content))
         .navigationTitle(title)
         .background(WindowTabbing())
-        .frame(minWidth: showPreview ? 920 : 720, minHeight: 460)
+        .frame(minWidth: dual ? (showPreview ? 1340 : 1060) : (showPreview ? 920 : 720), minHeight: 460)
         .onAppear {
             WindowOpener.shared.open = { p in openWindow(id: "browser", value: TabValue(path: p)) }
             if left.mode == .search && left.query.isEmpty {
@@ -90,7 +90,10 @@ struct BrowserWindow: View {
         }
         .onChange(of: dual) { _, on in
             right.isShown = on
-            if on { right.refresh() }
+            guard on else { return }
+            // First time: start in the folder already open, not in a list of everything.
+            if right.mode == .search && right.query.isEmpty { right.browse(left.currentFolder ?? AppEnv.home) }
+            else { right.refresh() }
         }
     }
 
@@ -111,6 +114,7 @@ struct CommandBar: View {
     @Binding var showPreview: Bool
     @EnvironmentObject var services: AppServices
     @Environment(\.undoManager) private var undo
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         let sel = model.selection.filter(\.exists)
@@ -169,6 +173,14 @@ struct CommandBar: View {
             } label: { Label("View", systemImage: model.viewMode.symbol) }
                 .menuStyle(.borderlessButton).fixedSize().padding(.horizontal, 6)
             Spacer()
+            let dark = scheme == .dark
+            cmd(dark ? "sun.max" : "moon", dark ? "Switch to light mode" : "Switch to dark mode", disabled: false) {
+                services.appearance = dark ? .light : .dark
+            }
+            cmd(services.showHidden ? "eye" : "eye.slash", services.showHidden ? "Stop showing hidden items" : "Show hidden items", disabled: false) {
+                services.showHidden.toggle()
+            }
+            cmd(dual ? "rectangle.split.2x1.fill" : "rectangle.split.2x1", dual ? "Close second pane" : "Show two panes", disabled: false) { dual.toggle() }
             CommandButton(symbol: showPreview ? "sidebar.right" : "sidebar.squares.right", title: "Preview pane (⌥⌘P)") { showPreview.toggle() }
                 .keyboardShortcut("p", modifiers: [.command, .option])
             Menu {
@@ -232,7 +244,7 @@ struct AddressRow: View {
     @State private var editingPath = false
     @State private var pathText = ""
     @FocusState private var pathFocused: Bool
-    @State private var showHelp = false
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         HStack(spacing: 4) {
@@ -265,7 +277,7 @@ struct AddressRow: View {
             .background(RoundedRectangle(cornerRadius: 4).fill(Color(Theme.field)))
             .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color(editingPath ? Theme.accent : Theme.border), lineWidth: 1))
             .contextMenu { if let u = model.currentFolder ?? model.scope { FolderMenu(url: u) } }
-            .frame(minWidth: 160)
+            .frame(minWidth: 110)
             .layoutPriority(1)
 
             // Search box
@@ -293,12 +305,11 @@ struct AddressRow: View {
                     if services.history.isEmpty { Text("No recent searches") }
                     ForEach(services.history.prefix(15), id: \.self) { h in Button(h) { model.showSearch(h, scope: model.scope) } }
                     Divider()
-                    Button("Search syntax…") { showHelp = true }
+                    Button("Search syntax…") { HelpState.shared.show("syntax"); openWindow(id: "help") }
                     Button("Clear history") { services.clearHistory() }.disabled(services.history.isEmpty)
                 } label: { Image(systemName: "magnifyingglass") }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                     .help("Recent searches and syntax")
-                    .popover(isPresented: $showHelp, arrowEdge: .bottom) { SyntaxHelp() }
             }
             .padding(.horizontal, 8)
             .frame(minWidth: 140, idealWidth: 260, maxWidth: 280)
@@ -408,6 +419,7 @@ struct NavPane: View {
     @EnvironmentObject var services: AppServices
     @State private var volumes: [URL] = []
     @State private var volumeInfo: [URL: VolumeInfo] = [:]
+    @State private var ejectable: Set<URL> = []
 
     var body: some View {
         ScrollView {
@@ -427,8 +439,9 @@ struct NavPane: View {
                 Spacer().frame(height: 8)
                 NavHeader(title: "This Mac")
                 ForEach(volumes, id: \.self) { v in
-                    NavFolder(url: v, title: volumeTitle(v), symbol: v.path == "/" ? "internaldrive.fill" : "externaldrive.fill", tint: .secondary, depth: 0, model: model, volume: volumeInfo[v])
+                    NavFolder(url: v, title: volumeTitle(v), symbol: v.path == "/" ? "internaldrive.fill" : "externaldrive.fill", tint: .secondary, depth: 0, model: model, volume: volumeInfo[v], ejectable: ejectable.contains(v))
                 }
+                if let e = services.ejection { EjectNote(ejection: e) }
                 if !services.saved.isEmpty {
                     Spacer().frame(height: 8)
                     NavHeader(title: "Saved searches")
@@ -490,6 +503,25 @@ struct NavPane: View {
         var info: [URL: VolumeInfo] = [:]
         for v in volumes { info[v] = VolumeInfo.of(v) }
         volumeInfo = info
+        ejectable = Set(volumes.filter(VolumeEjector.canEject))
+    }
+}
+
+/// Tells the user when it is safe to unplug: only after macOS has let go of the drive.
+struct EjectNote: View {
+    let ejection: AppServices.Ejection
+    var body: some View {
+        HStack(alignment: .top, spacing: 6) {
+            if ejection.done { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green) }
+            else { ProgressView().controlSize(.mini) }
+            Text(text).font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.leading, 18).padding(.trailing, 8).padding(.vertical, 6)
+        .accessibilityElement(children: .combine)
+    }
+    var text: String {
+        if ejection.network { return ejection.done ? "“\(ejection.name)” disconnected." : "Disconnecting “\(ejection.name)”…" }
+        return ejection.done ? "“\(ejection.name)” ejected. Safe to unplug." : "Ejecting “\(ejection.name)”… Keep it plugged in."
     }
 }
 
@@ -509,10 +541,28 @@ struct NavRow: View {
     var selected = false
     var expander: Binding<Bool>? = nil
     var volume: VolumeInfo? = nil
+    var eject: (() -> Void)? = nil
     let action: () -> Void
     @State private var hover = false
 
     var body: some View {
+        // Eject sits beside the row, not in it, so pressing the row can never eject.
+        HStack(spacing: 0) {
+            row
+            if let eject {
+                Button(action: eject) {
+                    Image(systemName: "eject.fill").font(.system(size: 10)).foregroundStyle(.secondary)
+                        .frame(width: 24, height: 24).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).help("Eject “\(title)”").accessibilityLabel("Eject \(title)")
+                .padding(.trailing, 6)
+            }
+        }
+        .background(RoundedRectangle(cornerRadius: 4).fill(selected ? Color(Theme.selection) : hover ? Color(Theme.hover) : .clear).padding(.horizontal, 4))
+        .onHover { hover = $0 }
+    }
+
+    private var row: some View {
         HStack(alignment: volume == nil ? .center : .top, spacing: 4) {
             Group {
                 if let e = expander {
@@ -536,15 +586,14 @@ struct NavRow: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(.leading, CGFloat(4 + depth * 14)).padding(.trailing, 8)
+        .padding(.leading, CGFloat(4 + depth * 14)).padding(.trailing, eject == nil ? 8 : 4)
         .frame(minHeight: 26)
-        .background(RoundedRectangle(cornerRadius: 4).fill(selected ? Color(Theme.selection) : hover ? Color(Theme.hover) : .clear).padding(.horizontal, 4))
         .contentShape(Rectangle())
         .onTapGesture(perform: action)
-        .onHover { hover = $0 }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
         .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityAction(.default, action)   // otherwise a press goes to the row's first inner button
     }
 }
 
@@ -558,6 +607,7 @@ struct NavFolder: View {
     @ObservedObject var model: PaneModel
     var pinned = false
     var volume: VolumeInfo? = nil
+    var ejectable = false
     @EnvironmentObject var services: AppServices
     @State private var expanded = false
     @State private var children: [URL]?
@@ -566,9 +616,14 @@ struct NavFolder: View {
         VStack(alignment: .leading, spacing: 0) {
             NavRow(title: title, symbol: symbol, tint: tint, depth: depth,
                    selected: model.currentFolder?.standardizedFileURL.path == url.standardizedFileURL.path,
-                   expander: (children?.isEmpty == true) ? nil : $expanded, volume: volume) { model.browse(url) }
+                   expander: (children?.isEmpty == true) ? nil : $expanded, volume: volume,
+                   eject: ejectable && !services.isEjecting(url) ? { services.eject(url) } : nil) { model.browse(url) }
                 .contextMenu {
                     FolderMenu(url: url)
+                    if ejectable {
+                        Divider()
+                        Button("Eject “\(title)”") { services.eject(url) }.disabled(services.isEjecting(url))
+                    }
                     if pinned {
                         Divider()
                         Button("Move Up") { services.movePin(url.path, by: -1) }
@@ -753,12 +808,13 @@ struct StatusBar: View {
 /// Explorer-style preview pane: Quick Look preview of the single selected item.
 struct PreviewPane: View {
     @ObservedObject var model: PaneModel
+    @EnvironmentObject var services: AppServices
     private let bytes = ByteCountFormatter()
 
     var body: some View {
         let sel = model.selection.filter(\.exists)
         VStack(spacing: 0) {
-            if sel.count == 1, let r = sel.first, !(r.isDir && !r.isPackage) {
+            if sel.count == 1, let r = sel.first, !(r.isDir && !r.isPackage), !services.isEjecting(r.url) {
                 QuickLookView(url: r.url)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .accessibilityLabel("Preview of \(r.name)")

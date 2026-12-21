@@ -51,46 +51,6 @@ struct CoverageView: View {
     }
 }
 
-// MARK: - Syntax help
-
-struct SyntaxHelp: View {
-    let rows: [(String, String)] = [
-        ("report invoice", "Both words (AND, any order)"),
-        ("jpg | png", "Either (OR binds tighter than AND)"),
-        ("!draft", "Exclude"),
-        ("<a | b> c", "Grouping with < >"),
-        ("\"two words\"", "Exact phrase; quotes also escape | ! < >"),
-        ("*.pdf   rep?rt", "Wildcards match the whole name"),
-        ("docs/2024", "A term with / matches the full path"),
-        ("ext:jpg;png", "Extension list"),
-        ("size:>10mb  size:1kb..5mb  size:large", "Size (files only; 1 KB = 1024 B)"),
-        ("dm:today  dm:2024-05  dm:>2024-01-01  dm:last7days", "Date modified"),
-        ("file:  folder:", "Only files / folders (also as prefix: folder:src)"),
-        ("parent:~/Documents", "Direct children of a folder"),
-        ("case:  wfn:  path:", "Case-sensitive, whole filename, match full path"),
-        ("regex:^IMG_\\d+\\.heic$", "Regular expression (time-limited)"),
-        ("audio: video: pic: doc: zip: exe:", "Type macros"),
-    ]
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Search Syntax").font(.headline)
-            Text("A documented subset of Everything's syntax. Matching is case- and accent-normalisation-insensitive by default.")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 4) {
-                ForEach(rows, id: \.0) { r in
-                    GridRow {
-                        Text(r.0).font(.system(.callout, design: .monospaced)).textSelection(.enabled)
-                        Text(r.1).font(.callout).foregroundStyle(.secondary)
-                    }
-                }
-            }
-            Text("Differences from Everything: no content search, no folder sizes, no `count:`/`dupe:` functions; ext:/size: apply to files only; `<`/`>` after a filter name are comparisons.")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        }
-        .padding().frame(width: 560)
-    }
-}
-
 // MARK: - Rename
 
 extension RowInfo: Identifiable { var id: String { path } }

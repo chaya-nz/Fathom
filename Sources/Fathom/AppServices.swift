@@ -31,6 +31,10 @@ final class AppServices: ObservableObject {
     /// Items cut with ⌘X, shared by every pane, tab and the quick panel. Tied to the
     /// pasteboard's change count so a later copy anywhere else cancels the cut.
     var cut: (urls: [URL], changeCount: Int)?
+    /// The drive being ejected, or just ejected (shown for a few seconds).
+    @Published var ejection: Ejection?
+    /// Volumes used by copies and moves in progress.
+    var transfers: [UUID: Set<String>] = [:]
     /// Quick access pins (folder paths), in display order.
     @Published var pins: [String] { didSet { defaults.set(pins, forKey: "pins") } }
     @Published var appearance: AppearanceChoice { didSet { defaults.set(appearance.rawValue, forKey: "appearance"); appearance.apply() } }
@@ -120,6 +124,76 @@ final class AppServices: ObservableObject {
         pins.swapAt(i, j)
     }
     func isPinned(_ url: URL) -> Bool { pins.contains(url.standardizedFileURL.path) }
+
+    // MARK: Ejecting drives
+
+    struct Ejection: Equatable {
+        var id = UUID()
+        var name: String
+        var volumes: Set<String>
+        var network: Bool
+        var done = false
+    }
+
+    /// True while the volume holding `url` is being ejected.
+    func isEjecting(_ url: URL) -> Bool {
+        guard let e = ejection, !e.done else { return false }
+        return e.volumes.contains { url.path == $0 || url.path.hasPrefix($0 + "/") }
+    }
+
+    /// Ejects the whole drive holding `volume`. Never forced: if anything is still using
+    /// it, the drive stays connected and the user is told what to close.
+    func eject(_ volume: URL) {
+        guard ejection == nil || ejection!.done else { NSSound.beep(); return }
+        let fm = FileManager.default
+        let name = fm.displayName(atPath: volume.path)
+        let all = VolumeEjector.volumesOnSameDrive(volume)
+        let paths = Set(all.map(\.path))
+        let a = NSAlert()
+        if transfers.values.contains(where: { !$0.isDisjoint(with: paths) }) {
+            a.messageText = "“\(name)” is still being used by a copy or move."
+            a.informativeText = "Wait for it to finish, or stop it from the status bar, then eject the drive. Don't unplug it yet."
+            a.runModal(); return
+        }
+        let others = all.filter { $0.path != volume.path && (try? $0.resourceValues(forKeys: [.volumeIsBrowsableKey]))?.volumeIsBrowsable != false }
+        if !others.isEmpty {
+            a.messageText = "Eject the whole drive?"
+            a.informativeText = "“\(name)” is on the same drive as " + others.map { "“\(fm.displayName(atPath: $0.path))”" }.joined(separator: ", ") + ". They will all be ejected."
+            a.addButton(withTitle: "Eject All"); a.addButton(withTitle: "Cancel")
+            guard a.runModal() == .alertFirstButtonReturn else { return }
+        }
+        let local = (try? volume.resourceValues(forKeys: [.volumeIsLocalKey]))?.volumeIsLocal ?? true
+        let e = Ejection(name: name, volumes: paths, network: !local)
+        ejection = e   // also closes any preview of a file on the drive
+        service.pauseScanning(volumes: paths)
+        VolumeEjector.eject(volume) { error in
+            DispatchQueue.main.async { self.ejectFinished(e, error) }
+        }
+    }
+
+    private func ejectFinished(_ e: Ejection, _ error: EjectError?) {
+        service.resumeScanning(volumes: e.volumes)
+        guard let error else {
+            ejection?.done = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 10) { if self.ejection?.id == e.id { self.ejection = nil } }
+            return
+        }
+        ejection = nil
+        let a = NSAlert()
+        a.alertStyle = .warning
+        a.messageText = "“\(e.name)” wasn't ejected. Don't unplug it yet."
+        var why = error.message
+        if error.holder == getpid() { why = "Fathom is still reading it. Try again in a moment." }
+        else if let pid = error.holder, let app = Self.processName(pid) { why = "It's being used by “\(app)”. Close its files on the drive, then eject again." }
+        a.informativeText = why + " Nothing was forced."
+        a.runModal()
+    }
+
+    private static func processName(_ pid: pid_t) -> String? {
+        if let n = NSRunningApplication(processIdentifier: pid)?.localizedName { return n }
+        var buf = [CChar](repeating: 0, count: 256)
+        return proc_name(pid, &buf, 256) > 0 ? String(cString: buf) : nil
+    }
 
     // MARK: History & saved searches
 

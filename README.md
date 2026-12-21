@@ -14,7 +14,7 @@ More: [search](docs/screenshots/search.png) · [large icons in dark mode](docs/s
 
 ## Install
 
-1. Download `Fathom-0.1.1.dmg` from the [latest release](https://github.com/chaya-nz/Fathom/releases/latest) and open it.
+1. Download `Fathom-0.1.2.dmg` from the [latest release](https://github.com/chaya-nz/Fathom/releases/latest) and open it.
 2. Drag **Fathom** onto **Applications**.
 3. Open Fathom. The first time, macOS asks *"Fathom" is an app downloaded from the internet. Are you sure you want to open it?* Click **Open**.
 
@@ -35,7 +35,7 @@ The global quick-search shortcut needs no extra permission.
 Requires Xcode 15 or later (tested with Xcode 27.1 and Swift 6.4 on macOS 27.0.1).
 
 ```bash
-swift test                                   # 33 core tests (parser, search, indexing, FSEvents, file ops)
+swift test                                   # core tests (parser, search, indexing, FSEvents, file ops)
 swift run Fathom                             # debug run
 ./Packaging/build-app.sh                     # dist/Fathom.app (universal, ad-hoc signed) + dist/Fathom-<version>.dmg
 swift build -c release --product fathom-bench && .build/release/fathom-bench 1000000 30
@@ -128,6 +128,7 @@ Regex queries miss the 100 ms target at 1M entries.
 - **Other devices:** the indexer never crosses onto another device from a root (`st_dev` check).
 - **Packages** (`.app`, libraries) are indexed as single items. Settings can turn on indexing their contents.
 - **Hidden files:** dot-files, `UF_HIDDEN` items and anything under a hidden folder are indexed. They are filtered from results unless **Show hidden files** is on.
+- **Ejecting drives:** the eject button next to a drive uses macOS's own unmount, which finishes pending writes first and refuses while any file is open. Fathom never forces it. "Safe to unplug" appears only after macOS has let go of the drive. If a drive holds several volumes, Fathom names them and asks first, because ejecting disconnects all of them.
 - **Case-sensitive volumes:** names are stored exactly as on disk. Matching is case-insensitive unless the query uses `case:`.
 - **Unicode:** composed and decomposed spellings match each other because matching uses NFC + lowercase.
 - **Cloud placeholders:** the scanner sets `IOPOL_MATERIALIZE_DATALESS_FILES_OFF`, so listing never downloads file contents. Dataless directories that can't be listed show as unreadable.
@@ -142,6 +143,7 @@ Regex queries miss the 100 ms target at 1M entries.
 - Errors for invalid queries.
 - Parallel search with cancellation and a regex timeout.
 - Reconcile handles create, rename, move and delete. A vanished directory falls back to its parent.
+- Ejecting: busy drives refuse and stay intact, brief holds are retried, data written just before eject survives, the startup disk can't be ejected.
 - Persistence round trip; rejection of corrupt and truncated index files; recovery after downtime.
 - Live FSEvents updates and replay after a restart.
 - Permission-denied folders are marked; symlinks are not followed; an offline root keeps its entries.
@@ -149,6 +151,7 @@ Regex queries miss the 100 ms target at 1M entries.
 
 **Implemented, verified manually (launched the app):**
 
+- Help menu and the searchable Help window. The guides live in `HelpGuides.swift`; a test checks every search example.
 - App launch, indexing a chosen folder, the live results table, sidebar and status bar.
 
 **Implemented but not exercised in a UI test:**
@@ -159,9 +162,9 @@ Regex queries miss the 100 ms target at 1M entries.
 - Breadcrumb browsing and back/forward.
 - Drag & drop to and from Finder and between panes, with conflict prompt, progress and Stop.
 - Undo for Trash, rename, move and duplicate.
-- Tabs (⌘T) and dual pane (⇧⌘D).
+- Tabs (⌘T) and dual pane (toolbar button).
 - Global quick-search panel. The shortcut is chosen from a list of presets.
-- Search history and saved searches, syntax help, and the coverage, permission and offline states.
+- Search history, and the coverage, permission and offline states.
 
 **Partial:**
 
